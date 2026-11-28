@@ -473,6 +473,8 @@ dialog.sheet .modal-body{padding-top:18px}
 .role-field{display:none!important}
 .tunnel-method{grid-template-columns:repeat(3,minmax(0,1fr))}
 .tunnel-method legend{font-size:13.5px;font-weight:600;margin-block-end:8px}
+.tunnel-method .dual-method{grid-column:1/-1;background:linear-gradient(115deg,var(--accent-soft),transparent 68%),var(--bg-elev)}
+.dual-profile-field{padding:12px;border:1px solid var(--accent-line);border-radius:var(--radius);background:var(--accent-soft);min-width:0}
 #paqet-create-fields{display:grid;gap:16px;border:0;padding:0;margin:0;min-width:0}
 
 /* Disclosure */

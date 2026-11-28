@@ -96,6 +96,11 @@ def listener_transport(config):
     return config.get("transport", "https") if config.get("role") == "receiver" else "tcp"
 
 
+def listener_protocols(config):
+    transport = listener_transport(config)
+    return {"tcp", "udp"} if transport == "dual" else {"udp" if transport == "quic" else "tcp"}
+
+
 async def read_header(reader):
     try:
         return await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 4)
@@ -253,22 +258,24 @@ class Relay:
         config = {"name": name, "role": role, "listen": f"{bind}:{port}"}
         if role == "receiver":
             transport = data.get("transport") or listener_transport(old or config)
-            if transport not in ("https", "quic"):
+            if transport not in ("https", "quic", "dual"):
                 raise p.Problem("پروتکل گیرنده معتبر نیست.")
             if old and transport != listener_transport(old):
                 raise p.Problem("برای تغییر پروتکل، گیرندهٔ جدید بسازید.")
-            self.require_quic(transport == "quic")
+            self.require_quic(transport in ("quic", "dual"))
             config["transport"] = transport
             target = data.get("target")
             if isinstance(target, str) and re.fullmatch(r"[0-9]{1,5}", target):
                 target = "127.0.0.1:" + target
             target = list(local_peer(target))
-            if transport == "https" and target[1] == port and bind in ("0.0.0.0", target[0]):
+            if transport != "quic" and target[1] == port and bind in ("0.0.0.0", target[0]):
                 raise p.Problem("شنونده و مقصد گیرنده روی یک سوکت قرار دارند.")
             if target[1] == self.panel_port:
                 raise p.Problem("پورت پنل برای مقصد مسیر مجاز نیست.")
             config.update(domain=hostname(data.get("domain")), target=target,
                           key=old.get("key") or secrets.token_urlsafe(32))
+            if transport == "dual":
+                config["quic_key"] = old.get("quic_key") or secrets.token_urlsafe(32)
         elif role == "entry":
             primary = data.get("primary") or ""
             alternate, quic = (peer_profile(data[key], protocol) if data.get(key) is not None else
@@ -298,8 +305,8 @@ class Relay:
             policy = route_policy(data)
             if policy not in ("manual", "failover", "adaptive"):
                 raise p.Problem("سیاست انتخاب مسیر معتبر نیست.")
-            if policy != "manual" and probe == "tcp":
-                raise p.Problem("جابه‌جایی خودکار به آزمون لایهٔ برنامه نیاز دارد.")
+            if policy != "manual" and probe == "tcp" and (primary or backup or not (alternate and quic)):
+                raise p.Problem("جابه‌جایی خودکار به آزمون TLS یا HTTP(S) یا هر دو مسیر احراز هویت‌شدهٔ HTTPS و QUIC نیاز دارد.")
             if policy == "adaptive" and sum(bool(route) for route in (primary, alternate, quic, backup)) < 2:
                 raise p.Problem("انتخاب هوشمند به دست‌کم دو مسیر تنظیم‌شده نیاز دارد.")
             config.update(primary=primary, peer=alternate, quic_peer=quic, backup=backup, selected=selected, probe=probe,
@@ -312,10 +319,9 @@ class Relay:
                     raise p.Problem("ورودی و مقصد Paqet روی یک سوکت قرار دارند.")
         else:
             raise p.Problem("نقش مسیر معتبر نیست.")
-        is_udp = listener_transport(config) == "quic"
+        protocols = listener_protocols(config)
         for other in self.configs.values():
-            other_is_udp = listener_transport(other) == "quic"
-            if other["name"] == name or other_is_udp != is_udp:
+            if other["name"] == name or not protocols & listener_protocols(other):
                 continue
             other_bind, other_port = p.endpoint(other["listen"], True)
             if port == other_port and (bind == other_bind or "0.0.0.0" in (bind, other_bind)):
@@ -335,30 +341,40 @@ class Relay:
         if self.demo:
             return
         host, port = p.endpoint(config["listen"], True)
-        options = {}
-        if listener_transport(config) == "quic":
-            self.require_quic()
-            try:
-                server, context = await quic_transport.listen(
-                    host, port, lambda reader, writer: self.accept(name, reader, writer),
-                    *self.certificates(config))
-            except (OSError, ValueError) as error:
-                raise p.Problem("پورت UDP یا گواهی QUIC در دسترس نیست.") from error
-            self.servers[name], self.quic_contexts[name] = server, context
-            return
-        if config["role"] == "receiver":
-            # The context is updated for future handshakes when the cert renews.
-            context = self.reload_context(config)
-            self.contexts[name] = context
-            options = {"ssl": context, "ssl_handshake_timeout": 6}
-        self.servers[name] = await asyncio.start_server(
-            lambda reader, writer: self.accept(name, reader, writer), host, port, limit=8192, **options)
+        protocols = listener_protocols(config)
+        servers = []
+        try:
+            if "tcp" in protocols:
+                options = {}
+                if config["role"] == "receiver":
+                    context = self.reload_context(config)
+                    self.contexts[name] = context
+                    options = {"ssl": context, "ssl_handshake_timeout": 6}
+                servers.append(await asyncio.start_server(
+                    lambda reader, writer: self.accept(name, reader, writer), host, port, limit=8192, **options))
+            if "udp" in protocols:
+                self.require_quic()
+                try:
+                    server, context = await quic_transport.listen(
+                        host, port, lambda reader, writer: self.accept(name, reader, writer, quic=True),
+                        *self.certificates(config))
+                except (OSError, ValueError) as error:
+                    raise p.Problem("پورت UDP یا گواهی QUIC در دسترس نیست.") from error
+                servers.append(server)
+                self.quic_contexts[name] = context
+            self.servers[name] = tuple(servers)
+        except (OSError, p.Problem, asyncio.CancelledError):
+            for server in servers:
+                server.close()
+            self.contexts.pop(name, None)
+            self.quic_contexts.pop(name, None)
+            raise
 
     async def stop(self, name):
-        server = self.servers.pop(name, None)
+        servers = self.servers.pop(name, ())
         self.contexts.pop(name, None)
         self.quic_contexts.pop(name, None)
-        if server:
+        for server in servers:
             # Closing a listener leaves accepted connections with their original route.
             server.close()
 
@@ -500,7 +516,7 @@ class Relay:
 
     async def receive_quic(self, config, stream):
         reader, writer = stream
-        if not await quic_transport.authenticate(reader, config["key"]):
+        if not await quic_transport.authenticate(reader, config.get("quic_key", config["key"])):
             writer.write(b"\x01")
             return None
         try:
@@ -516,8 +532,6 @@ class Relay:
         return target
 
     async def receive(self, config, stream):
-        if listener_transport(config) == "quic":
-            return await self.receive_quic(config, stream)
         lines = (await read_header(stream[0])).split(b"\r\n")
         _, port = p.endpoint(config["listen"], True)
         authority = f'{config["domain"]}:{port}'
@@ -537,7 +551,29 @@ class Relay:
         stream[1].write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         return target
 
-    async def accept(self, name, reader, writer):
+    async def open_entry(self, config):
+        preferred = self.active_route(config)
+        routes = [preferred]
+        if route_policy(config) != "manual":
+            record = self.runtime.get(config["name"], {})
+            tests = record.get("tests", {})
+            alternates = [route for route in self.routes(config) if route != preferred]
+            # Try recently confirmed alternatives before unknown or unhealthy routes.
+            routes.extend(sorted(alternates, key=lambda route: {True: 0, None: 1, False: 2}[tests.get(route, {}).get("ok")]))
+        if len(routes) == 1:
+            return await self.outbound(config, preferred)
+        for route in routes:
+            try:
+                remote = await asyncio.wait_for(self.outbound(config, route), 4)
+            except (OSError, asyncio.TimeoutError, ValueError):
+                continue
+            if route != preferred and self.configs.get(config["name"]) is config:
+                record = self.runtime.setdefault(config["name"], {"tests": {}})
+                record["fallback"] = {"from": preferred, "to": route, "time": int(time.time())}
+            return remote
+        return None
+
+    async def accept(self, name, reader, writer, *, quic=False):
         config = self.configs.get(name)
         if self.connections[name] >= 256 or not config:
             await close(writer)
@@ -546,10 +582,10 @@ class Relay:
         remote = None
         try:
             if config["role"] == "receiver":
-                remote = await self.receive(config, (reader, writer))
+                receive = self.receive_quic if quic else self.receive
+                remote = await receive(config, (reader, writer))
             else:
-                route = self.active_route(config)
-                remote = await self.outbound(config, route)
+                remote = await self.open_entry(config)
             if remote:
                 await bridge((reader, writer), remote, lambda size: self.count(name, size))
         except (OSError, asyncio.TimeoutError, ValueError):
@@ -681,7 +717,7 @@ class Relay:
         return route
 
     def reload_certificates(self):
-        for name, context in {**self.contexts, **self.quic_contexts}.items():
+        for name, context in (*self.contexts.items(), *self.quic_contexts.items()):
             try:
                 context.load_cert_chain(*self.certificates(self.configs[name]))
             except (OSError, ValueError):
@@ -776,12 +812,13 @@ class Relay:
             used = self.totals.get(name, {}).get(period, 0)
             budget = config.get("budget", 0) * 1024**3
             certificate = acme.inspect(config["domain"]) if config["role"] == "receiver" and not self.demo else None
-            rows.append({"certificate": certificate, **{k: v for k, v in config.items() if k not in ("key", "peer", "quic_peer")},
+            rows.append({"certificate": certificate, **{k: v for k, v in config.items() if k not in ("key", "quic_key", "peer", "quic_peer")},
                          "has_peer": bool(config.get("peer")), "has_quic_peer": bool(config.get("quic_peer")),
                          "routes": self.routes(config),
                          "configured": config.get("selected"),
                          "selected": self.active_route(config),
                          "tests": record.get("tests", {}), "quality": record.get("quality", {}),
+                         "fallback": record.get("fallback"),
                          "policy": route_policy(config), "switched": self.last_switch.get(name, {}).get("switched"),
                          "switch_reason": self.last_switch.get(name, {}).get("reason"),
                          "online": name in self.servers, "connections": self.connections[name],
@@ -798,6 +835,10 @@ class Relay:
         if config.get("role") != "receiver":
             raise p.Problem("گیرنده پیدا نشد.")
         _, port = p.endpoint(config["listen"], True)
+        if listener_transport(config) == "dual":
+            return {"format": "paqet-dual-v1", "https": {"format": "paqet-https-v1", "domain": config["domain"],
+                    "port": port, "key": config["key"]}, "quic": {"format": "paqet-quic-v1", "domain": config["domain"],
+                    "port": port, "key": config["quic_key"]}}
         return {"format": f"paqet-{listener_transport(config)}-v1", "domain": config["domain"], "port": port, "key": config["key"]}
 
     def call(self, method, *args, timeout=8):

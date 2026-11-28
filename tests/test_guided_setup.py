@@ -42,3 +42,11 @@ class GuidedSetupTest(unittest.TestCase):
         self.assertNotIn("address", profile)
         self.assertEqual(profile["transport"]["kcp"]["key"], self.server["key"])
         self.assertEqual(operations.peer_profile(name, "8.8.8.8:8765")["address"], "8.8.8.8")
+
+    def test_guided_mtu_uses_local_link_and_respects_manual_override(self):
+        with patch.object(self.manager.operations, "link_mtu", return_value=1300):
+            auto = self.manager.create({**self.server, "auto_mtu": True}, preview=True)
+            manual = self.manager.create(self.server, preview=True)
+        self.assertEqual(auto["kcp"]["mtu"], 1240)
+        self.assertEqual(auto["kcp"]["link_limit"], 1240)
+        self.assertEqual(manual["kcp"]["mtu"], 1350)

@@ -15,7 +15,7 @@ cd "$stage/source"
     { echo 'Upstream source did not match the tested commit.' >&2; exit 1; }
 git apply --unidiff-zero --check "$source_dir/health.patch"
 git apply --unidiff-zero "$source_dir/health.patch"
-go test -mod=readonly ./cmd/health
+go test -mod=readonly ./cmd/health ./internal/conf ./internal/tnet/kcp
 go build -mod=readonly -trimpath -o "$output" \
-    -ldflags "-X paqet/cmd/version.Version=$upstream_ref+health.2 -X paqet/cmd/version.GitCommit=$upstream_commit -X paqet/cmd/version.GitTag=$upstream_ref" ./cmd
+    -ldflags "-X paqet/cmd/version.Version=$upstream_ref+health.3 -X paqet/cmd/version.GitCommit=$upstream_commit -X paqet/cmd/version.GitTag=$upstream_ref" ./cmd
 printf 'Built %s\n' "$output"

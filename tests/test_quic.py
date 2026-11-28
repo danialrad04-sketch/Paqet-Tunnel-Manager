@@ -3,6 +3,7 @@ import asyncio
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +24,7 @@ class QuicTest(unittest.TestCase):
             service = relay.Relay(directory, False, 8765)
             service.certificates = lambda _: (str(certificate), str(key))
             service.quic.cafile = str(certificate)
+            service.baseline = ssl.create_default_context(cafile=str(certificate))
 
             async def scenario():
                 resolve = service.loop.getaddrinfo
@@ -45,7 +47,7 @@ class QuicTest(unittest.TestCase):
                         await relay.close(writer)
 
                 backend = await asyncio.start_server(echo, "127.0.0.1", 0)
-                async with backend:
+                try:
                     backend_port = backend.sockets[0].getsockname()[1]
                     await service.change("save", {"name": "outside", "role": "receiver", "transport": "quic",
                                          "listen": f"127.0.0.1:{receiver_port}", "domain": "localhost.test",
@@ -82,12 +84,57 @@ class QuicTest(unittest.TestCase):
                     await service.stop("entry")
                     await service.stop("outside")
 
+                    # If UDP binding fails, the newly opened TCP listener must also close.
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied:
+                        occupied.bind(("127.0.0.1", 0))
+                        dual_port = occupied.getsockname()[1]
+                        dual = {"name": "combined", "role": "receiver", "transport": "dual",
+                                "listen": f"127.0.0.1:{dual_port}", "domain": "localhost.test", "target": str(backend_port)}
+                        with self.assertRaises(relay.p.Problem):
+                            await service.change("save", dual)
+                        self.assertNotIn("combined", service.configs)
+                        with self.assertRaises(ConnectionError):
+                            await asyncio.open_connection("127.0.0.1", dual_port)
+
+                    await service.change("save", dual)
+                    pair = await service.peer("combined")
+                    self.assertEqual(pair["format"], "paqet-dual-v1")
+                    self.assertNotEqual(pair["https"]["key"], pair["quic"]["key"])
+                    view = str(await service.view())
+                    self.assertNotIn(pair["https"]["key"], view)
+                    self.assertNotIn(pair["quic"]["key"], view)
+                    await service.change("save", {"name": "entry", "role": "entry",
+                                         "listen": f"127.0.0.1:{entry_port}", "peer": pair["https"],
+                                         "quic_peer": pair["quic"], "selected": "quic", "policy": "adaptive", "probe": "tcp"})
+                    config = service.configs["entry"]
+                    self.assertTrue((await service.probe(config, "quic"))["ok"])
+                    self.assertTrue((await service.probe(config, "https"))["ok"])
+                    # Reject the QUIC stream before any user bytes have been forwarded.
+                    await service.change("save", {"name": "entry", "role": "entry",
+                                         "listen": config["listen"], "peer": pair["https"],
+                                         "quic_peer": {**pair["quic"], "key": "X" * 43}, "selected": "quic",
+                                         "policy": "adaptive", "probe": "tcp"})
+                    reader, writer = await asyncio.open_connection("127.0.0.1", entry_port)
+                    try:
+                        payload = b"one connection, one payload"
+                        writer.write(payload)
+                        await writer.drain()
+                        self.assertEqual(await asyncio.wait_for(reader.readexactly(len(payload)), 5), payload)
+                    finally:
+                        await relay.close(writer)
+                    self.assertEqual(service.runtime["entry"]["fallback"]["to"], "https")
+                    self.assertEqual(service.active_route(service.configs["entry"]), "quic")
+                    await service.stop("entry")
+                    await service.stop("combined")
+                finally:
+                    backend.close()
+
             try:
-                asyncio.run_coroutine_threadsafe(scenario(), service.loop).result(15)
+                asyncio.run_coroutine_threadsafe(scenario(), service.loop).result(20)
             finally:
                 async def shutdown():
-                    for server in service.servers.values():
-                        server.close()
+                    for name in tuple(service.servers):
+                        await service.stop(name)
                     tasks = asyncio.all_tasks() - {asyncio.current_task()}
                     for task in tasks:
                         if task.get_coro().__name__ != "retire":

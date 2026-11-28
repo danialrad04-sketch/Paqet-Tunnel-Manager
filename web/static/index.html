@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=guided-setup">
-<script src="/app.js?v=guided-setup" defer></script>
+<link rel="stylesheet" href="/styles.css?v=dual-transport">
+<script src="/app.js?v=dual-transport" defer></script>
 </head>
 <body>
 
@@ -215,7 +215,7 @@
           <p class="muted">این بخش جریان TCP سرویس‌هایی مثل Xray را عبور می‌دهد. فایل اتصال حاوی کلید است. برای انتقال فایل و تنظیمات از نشست پنل روی SSH یا شبکهٔ مدیریتی استفاده کنید.</p>
         </details>
         <p id="relay-error" class="error banner" role="alert" hidden></p>
-        <p class="muted route-policy-help">با همان ورودی و IP سرور ایران، می‌توانید چند مسیر به یک سرویس خارج بدهید. «انتخاب هوشمند» علاوه بر خرابی، افت پایدار کیفیت را هم بررسی می‌کند.</p>
+        <p class="muted route-policy-help">گیرندهٔ ترکیبی QUIC و HTTPS هر دو مسیر را با یک دامنه راه می‌اندازد. فایل اتصال آن را روی ایران وارد کنید تا با یک ورودی، هر دو مسیر آماده شوند.</p>
         <p id="quic-install-hint" class="muted" hidden>برای فعال کردن مسیر QUIC، نصب‌کننده را روی هر دو میزبان با گزینهٔ <bdi>--with-quic</bdi> اجرا کنید.</p>
         <p id="certificate-job" class="route-result" aria-live="polite" hidden></p>
         <div id="relay-list" class="relay-list"></div>
@@ -283,6 +283,7 @@
     <li><b>ساخت پذیرنده روی سرور خارج</b><p>در «افزودن تونل»، Paqet و نقش سرور را انتخاب کنید. پنل یک پورت آزاد پیشنهاد می‌دهد. پیش‌نمایش را تأیید کنید و از جزئیات تونل فایل اتصال کلاینت را بگیرید. این فایل حاوی کلید است.</p></li>
     <li><b>جفت‌سازی روی ایران</b><p>نقش کلاینت را انتخاب و فایل اتصال را وارد کنید. اگر IPv4 عمومی سرور خارج در فایل نبود، آدرس قابل‌دسترسی آن را وارد کنید.</p></li>
     <li><b>تعریف ورودی کاربران</b><p>برای انتقال TCP به همان شماره پورت روی خارج، کافی است پورت سرویس مانند <bdi>14105</bdi> را وارد کنید. برای پورت متفاوت یا UDP، از «افزودن قانون» استفاده کنید. پیش از راه‌اندازی، نگاشت را در پیش‌نمایش بررسی کنید.</p></li>
+    <li><b>راه‌اندازی دو مسیر با یک فایل</b><p>روی سرور خارج، روش <bdi>QUIC + HTTPS</bdi> را انتخاب کنید، دامنه و پورت سرویس را وارد کنید و فایل اتصال را بگیرید. در پنل ایران همان روش را انتخاب و فایل را وارد کنید. پنل هر دو مسیر را روی یک ورودی قرار می‌دهد.</p></li>
     <li><b>بررسی مسیر و عبور داده</b><p>در جزئیات کلاینت وضعیت سرویس و مسیر IPv4 را بررسی کنید. اگر مقصد TLS دارد، آزمون پاسخ TLS را اجرا کنید. برای سایر پروتکل‌ها یک درخواست با برنامهٔ واقعی از ورودی ایران بفرستید. هنگام خطای Message too large، مقدار MTU هر دو سمت را بررسی کنید.</p></li>
   </ol>
 </dialog>
@@ -292,6 +293,7 @@
     <div class="modal-body">
       <fieldset class="segmented tunnel-method">
         <legend>روش تونل</legend>
+        <label class="dual-method"><input type="radio" name="method" value="dual"><span><b>QUIC + HTTPS</b><small>یک فایل، دو مسیر</small></span></label>
         <label><input type="radio" name="method" value="paqet" checked><span><b>Paqet</b><small>KCP</small></span></label>
         <label><input type="radio" name="method" value="quic"><span><b>QUIC</b><small>UDP</small></span></label>
         <label><input type="radio" name="method" value="https"><span><b>HTTPS</b><small>TCP</small></span></label>
@@ -333,6 +335,7 @@
             <label class="field">حالت KCP<select name="mode" class="select" dir="ltr"><option>fast</option><option>normal</option><option>fast2</option><option>fast3</option><option>manual</option></select></label>
             <label class="field">MTU<input name="mtu" type="number" min="50" max="1500" value="1350" required dir="ltr"></label>
             <label class="field">تعداد اتصال KCP<input name="conn" type="number" min="1" max="256" value="1" required dir="ltr"></label>
+            <label class="route-check wide"><input name="auto_mtu" type="checkbox" checked> محدود کردن MTU به ظرفیت رابط محلی</label>
           </div>
         </details>
         <details class="advanced"><summary>تنظیمات انتقال و گزارش</summary><div class="form-grid">
@@ -475,13 +478,18 @@
       <label class="field">نقش<select name="role"><option value="entry">ورودی سمت ایران</option><option value="receiver">گیرنده سمت خارج</option></select></label>
       <label class="field wide">آدرس شنود IPv4 و پورت<input name="listen" dir="ltr" placeholder="127.0.0.1:24105"><small class="muted">در صورت خالی بودن از نشانی پیشنهادی پیش‌نمایش استفاده می‌شود.</small></label>
       <div id="receiver-fields" class="form-grid wide" hidden>
-        <label class="field wide">پروتکل گیرنده<select name="transport"><option value="https">HTTPS روی TCP</option><option value="quic">QUIC روی UDP</option></select></label>
+        <label class="field wide">پروتکل گیرنده<select name="transport"><option value="https">HTTPS روی TCP</option><option value="quic">QUIC روی UDP</option><option value="dual">QUIC و HTTPS روی یک پورت</option></select></label>
+        <p id="dual-receiver-hint" class="muted hint wide" hidden>شمارهٔ پورت یکسان است. دسترسی TCP و UDP این پورت را روی سرور و فایروال دیتاسنتر برقرار کنید.</p>
         <label class="field">دامنه و نام گواهی<input name="domain" placeholder="relay.example.org" dir="ltr"></label>
         <label class="field">پورت سرویس یا آدرس مقصد روی خارج<input name="target" placeholder="14105" dir="ltr"></label>
         <label class="route-check wide"><input name="issue_certificate" type="checkbox" checked> صدور خودکار گواهی Let’s Encrypt</label>
         <p class="muted hint wide">برای صدور و تمدید، DNS دامنه باید به این میزبان برسد و TCP پورت ۸۰ از اینترنت در دسترس و برای Certbot آزاد باشد. پنل از گواهی معتبر موجود برای همین نام هم استفاده می‌کند.</p>
       </div>
       <div id="entry-fields" class="form-grid wide">
+        <label class="field wide dual-profile-field">فایل اتصال ترکیبی QUIC و HTTPS<input id="dual-profile" type="file" accept=".json,application/json"><small class="muted" id="dual-profile-status">از گیرندهٔ ترکیبی خارج دریافت کنید.</small></label>
+        <details id="relay-advanced-entry" class="advanced wide" open>
+        <summary>مسیرهای دستی، روش آزمون و سیاست انتخاب<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+        <div class="form-grid">
         <label class="field">شنوندهٔ Paqet روی ایران<input name="primary" list="relay-paqet-listeners" placeholder="127.0.0.1:14105" dir="ltr"><small id="relay-primary-hint" class="muted" hidden></small></label>
         <label class="field">شنوندهٔ Paqet آماده‌به‌کار<input name="backup" list="relay-paqet-listeners" placeholder="127.0.0.1:34105" dir="ltr"></label>
         <datalist id="relay-paqet-listeners"></datalist>
@@ -496,6 +504,8 @@
           <select name="policy"><option value="manual">دستی</option><option value="failover">جابه‌جایی پس از خرابی</option><option value="adaptive">انتخاب هوشمند با توجه به کیفیت</option></select>
         </label>
         <p class="muted hint wide" id="route-policy-hint"></p>
+        </div>
+        </details>
       </div>
       <p class="muted wide route-flow" id="relay-preview" dir="auto"></p>
       <p class="error wide" id="relay-form-error" role="alert" hidden></p>

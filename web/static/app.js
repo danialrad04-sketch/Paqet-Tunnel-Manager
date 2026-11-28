@@ -700,7 +700,7 @@ for (const method of create.querySelectorAll('[name="method"]')) {
 function updateCreateMethod() {
   const method = create.elements.method.value;
   const paqet = method === "paqet";
-  const unavailable = method === "quic" && quicAvailable !== true;
+  const unavailable = ["quic", "dual"].includes(method) && quicAvailable !== true;
   const fields = $("#paqet-create-fields");
   fields.hidden = fields.disabled = !paqet;
   const confirm = Boolean(creationReview);
@@ -767,6 +767,7 @@ function displayGuidedReview(report) {
     ["MAC دروازه", report.gateway_mac, true],
     [report.role === "server" ? "شنود Paqet" : "سرور خارج", report.endpoint, true],
     ["KCP", report.kcp.mode + " · MTU " + report.kcp.mtu + " · " + report.kcp.block + " · ×" + report.kcp.conn, true],
+    ["سقف پیشنهادی MTU رابط", report.kcp.link_limit ?? "—", true],
     ["اعتبارسنجی", report.native_checked ? "پنل و هستهٔ Paqet" : "پنل", false],
   ]) {
     const item = document.createElement("div");
@@ -798,7 +799,7 @@ create.addEventListener("submit", async (event) => {
   event.preventDefault();
   const method = create.elements.method.value;
   if (method !== "paqet") {
-    if (method === "quic" && quicAvailable !== true) return;
+    if (["quic", "dual"].includes(method) && quicAvailable !== true) return;
     const role = create.elements.role.value === "client" ? "entry" : "receiver";
     $("#create-dialog").close();
     openRelay(undefined, {role, method});
@@ -808,6 +809,7 @@ create.addEventListener("submit", async (event) => {
   delete data.method;
   delete data["role-pick"];
   data.guided = true;
+  data.auto_mtu = create.elements.auto_mtu.checked;
   if (data.role === "server") {
     data.port = data.server_port || "";
     data.key = data.server_key || "";
@@ -1122,7 +1124,9 @@ $("#check-route").onclick = async () => {
     $("#route-result").textContent = match + "\n" + route.local + " → " + route.next_hop + " → " + route.target + " · " + route.interface
       + "\n" + "MTU هسته " + (report.configured_mtu || "—") + " · MTU رابط " + (report.interface_mtu || "—")
       + "\n" + ({ok:"بستهٔ ICMP این اندازه عبور کرد.", too_large:"بستهٔ ICMP برای این مسیر بزرگ است.",
-        inconclusive:"پاسخ قطعی به ICMP نرسید.", unavailable:"آزمون ICMP اجرا نشد.", demo:"دادهٔ نمایشی"})[report.df_test];
+        local_limit:"اندازهٔ بستهٔ Paqet از MTU رابط محلی بیشتر است.", inconclusive:"پاسخ قطعی به ICMP نرسید.",
+        unavailable:"آزمون ICMP اجرا نشد.", demo:"دادهٔ نمایشی"})[report.df_test]
+      + (report.suggested_mtu ? "\nحداکثر MTU پیشنهادی برای آزمون بعدی " + report.suggested_mtu : "");
   } catch (error) {
     if (selected === name) $("#route-result").textContent = error.message;
   } finally {
@@ -1412,10 +1416,11 @@ const policyNames = {manual:"دستی", failover:"جابه‌جایی پس از 
 const policyHints = {
   manual:"مسیر اتصال‌های جدید را از کارت مسیر انتخاب کنید.",
   failover:"با دو خرابی پیاپی، اتصال‌های جدید به مسیر سالم منتقل می‌شوند.",
-  adaptive:"با آزمون‌های پیاپی، مسیر کند یا ناپایدار جای خود را به گزینهٔ بهتر می‌دهد. دست‌کم دو مسیر و آزمون TLS یا HTTP(S) لازم است.",
+  adaptive:"پایش پیوسته مسیر بهتر را انتخاب می‌کند. اگر برقراری مسیر جاری ناموفق باشد، همین اتصال از مسیر جایگزین امتحان می‌شود.",
 };
-const routeNames = {paqet:"Paqet", https:"HTTPS", quic:"QUIC", standby:"Paqet آماده‌به‌کار"};
+const routeNames = {paqet:"Paqet", https:"HTTPS", quic:"QUIC", dual:"QUIC + HTTPS", standby:"Paqet آماده‌به‌کار"};
 let relayProfile, quicProfile, storedRelayPeer, storedQuicPeer, relayLoading = false;
+let dualProfile, dualProfileLoading = false;
 let quicAvailable;
 
 function downloadJson(filename, value) {
@@ -1444,20 +1449,24 @@ function updateRelayForm() {
   const receiver = role.value === "receiver";
   $("#receiver-fields").hidden = !receiver;
   $("#entry-fields").hidden = receiver;
+  $("#dual-receiver-hint").hidden = !receiver || transport.value !== "dual";
   domain.required = target.required = receiver;
   $("#relay-title").textContent = receiver ? "گیرنده و گواهی TLS" : "تنظیم مسیر TCP";
   const http = !receiver && ["http", "https"].includes(probe.value);
   probe_host.disabled = probe_path.disabled = !http;
   probe_host.required = http;
   const policy = relayForm.elements.policy;
-  policy.disabled = receiver || probe.value === "tcp";
-  $("#route-policy-hint").textContent = probe.value === "tcp" ?
-    "برای جابه‌جایی خودکار آزمون TLS یا HTTP(S) را انتخاب کنید." : policyHints[policy.value];
-  const peer = relayProfile ? relayProfile.domain + ":" + relayProfile.port : storedRelayPeer ? "گیرندهٔ HTTPS ثبت‌شده" : "فایل گیرنده";
-  const quic = quicProfile ? quicProfile.domain + ":" + quicProfile.port : storedQuicPeer ? "گیرندهٔ QUIC ثبت‌شده" : "فایل گیرندهٔ QUIC";
-  for (const [field, kind, profile, stored] of [["#relay-profile", "https", relayProfile, storedRelayPeer],
-                                                ["#quic-profile", "quic", quicProfile, storedQuicPeer]]) {
-    const required = !receiver && route.value === kind && !stored;
+  const httpsPeer = relayProfile || dualProfile?.https;
+  const quicPeer = quicProfile || (quicAvailable ? dualProfile?.quic : undefined);
+  const bothAuthenticated = (httpsPeer || storedRelayPeer) && (quicPeer || storedQuicPeer) && !primary.value && !backup.value;
+  policy.disabled = receiver || (probe.value === "tcp" && !bothAuthenticated);
+  $("#route-policy-hint").textContent = policy.disabled ?
+    "برای جابه‌جایی خودکار همراه Paqet، آزمون TLS یا HTTP(S) را انتخاب کنید." : policyHints[policy.value];
+  const peer = httpsPeer ? httpsPeer.domain + ":" + httpsPeer.port : storedRelayPeer ? "گیرندهٔ HTTPS ثبت‌شده" : "فایل گیرنده";
+  const quic = quicPeer ? quicPeer.domain + ":" + quicPeer.port : storedQuicPeer ? "گیرندهٔ QUIC ثبت‌شده" : "فایل گیرندهٔ QUIC";
+  for (const [field, kind, profile, stored] of [["#relay-profile", "https", httpsPeer, storedRelayPeer],
+                                                ["#quic-profile", "quic", quicPeer, storedQuicPeer]]) {
+    const required = !receiver && route.value === kind && !stored && !profile;
     $(field).required = required;
     $(field + "-status").textContent = profile?.domain || (stored ? "فایل قبلی حفظ می‌شود." :
       required ? "فایل اتصال صادرشده از گیرنده لازم است." : "اختیاری");
@@ -1465,13 +1474,15 @@ function updateRelayForm() {
   const hops = {paqet:primary.value, standby:backup.value, https:peer, quic};
   listen.placeholder = receiver ? (transport.value === "quic" ? "0.0.0.0:24443" : "0.0.0.0:8443") : "127.0.0.1:24105";
   const destination = /^[0-9]{1,5}$/.test(target.value) ? "127.0.0.1:" + target.value : target.value;
+  const activePath = bothAuthenticated && policy.value !== "manual" ? "QUIC / HTTPS" : (hops[route.value] || routeNames[route.value]);
   $("#relay-preview").textContent = receiver
     ? [domain.value || "دامنهٔ خارج", listen.value || listen.placeholder, destination || "مقصد محلی"].join(" → ")
-    : ["اتصال کاربر", listen.value || listen.placeholder, hops[route.value] || routeNames[route.value], "سرویس روی خارج"].join(" → ");
+    : ["اتصال کاربر", listen.value || listen.placeholder, activePath, "سرویس روی خارج"].join(" → ");
 }
 
 function updateQuicOptions() {
   relayForm.elements.transport.querySelector('[value="quic"]').disabled = !quicAvailable;
+  relayForm.elements.transport.querySelector('[value="dual"]').disabled = !quicAvailable;
   relayForm.elements.selected.querySelector('[value="quic"]').disabled = !quicAvailable;
   $("#quic-profile").disabled = !quicAvailable;
 }
@@ -1488,13 +1499,15 @@ function openRelay(row, {role = "entry", method} = {}) {
   relayForm.elements.role.value = role;
   if (method) relayForm.elements.transport.value = method;
   $("#relay-method-back").hidden = !method;
-  relayProfile = quicProfile = undefined;
+  relayProfile = quicProfile = dualProfile = undefined;
+  dualProfileLoading = false;
+  $("#dual-profile-status").textContent = "از گیرندهٔ ترکیبی خارج دریافت کنید.";
   storedQuicPeer = Boolean(row?.has_quic_peer);
   storedRelayPeer = Boolean(row?.has_peer);
   for (const key of ["name", "role", "transport", "listen", "domain", "target", "primary", "backup", "probe", "probe_host", "probe_path", "budget"]) {
     if (row?.[key] !== undefined) relayForm.elements[key].value = socketLabel(row[key]) || relayForm.elements[key].value;
   }
-  relayForm.elements.selected.value = row?.configured || method || "paqet";
+  relayForm.elements.selected.value = row?.configured || (method === "dual" ? "quic" : method) || "paqet";
   const known = new Map();
   for (const tunnel of tunnels.filter(tunnel => tunnel.role === "client" && tunnel.state === "active")) {
     for (const rule of tunnel.forwards) {
@@ -1514,15 +1527,18 @@ function openRelay(row, {role = "entry", method} = {}) {
     primaryHint.textContent = "نشانی تونل موردنظر را از پیشنهادها انتخاب کنید.";
     primaryHint.hidden = false;
   }
-  relayForm.elements.policy.value = row?.policy || (row?.automatic ? "failover" : "manual");
+  relayForm.elements.policy.value = row?.policy || (method === "dual" ? "adaptive" : row?.automatic ? "failover" : "manual");
   relayForm.elements.name.readOnly = Boolean(row);
   relayForm.elements.role.disabled = Boolean(row);
   relayForm.elements.transport.disabled = Boolean(row);
+  $("#relay-advanced-entry").open = method !== "dual";
   updateQuicOptions();
   showError("#relay-form-error");
   updateRelayForm();
   $("#relay-dialog").showModal();
 }
+
+$("#relay-advanced-entry").addEventListener("invalid", () => { $("#relay-advanced-entry").open = true; }, true);
 
 $("#add-relay").onclick = () => openRelay();
 for (const button of document.querySelectorAll("[data-open-receiver]")) {
@@ -1538,6 +1554,41 @@ $("#relay-method-back").onclick = () => {
 };
 relayForm.oninput = updateRelayForm;
 relayForm.elements.primary.addEventListener("input", () => { $("#relay-primary-hint").hidden = true; });
+$("#dual-profile").onchange = async (event) => {
+  const field = event.target;
+  const file = field.files[0];
+  const status = $("#dual-profile-status");
+  dualProfile = undefined;
+  dualProfileLoading = Boolean(file);
+  status.textContent = file ? "در حال خواندن فایل…" : "از گیرندهٔ ترکیبی خارج دریافت کنید.";
+  showError("#relay-form-error");
+  try {
+    const profile = await jsonFile(field);
+    if (field.files[0] !== file || !profile) return;
+    const {https, quic} = profile;
+    if (profile.format !== "paqet-dual-v1" || https?.format !== "paqet-https-v1" || quic?.format !== "paqet-quic-v1" ||
+        !https.domain || https.domain !== quic.domain || !https.port || https.port !== quic.port) {
+      throw Error("فایل اتصال ترکیبی معتبر نیست.");
+    }
+    dualProfile = profile;
+    const fields = relayForm.elements;
+    fields.selected.value = quicAvailable ? "quic" : "https";
+    if (!fields.primary.value && !fields.backup.value) {
+      fields.probe.value = "tcp";
+      fields.policy.value = quicAvailable ? "adaptive" : "manual";
+    }
+    status.textContent = quicAvailable ? `${https.domain} · TCP + UDP ${https.port}` : "مسیر HTTPS وارد شد. QUIC روی این میزبان در دسترس نیست.";
+  } catch (error) {
+    if (field.files[0] !== file) return;
+    status.textContent = "فایل تازه‌ای از گیرندهٔ ترکیبی انتخاب کنید.";
+    showError("#relay-form-error", error.message);
+  } finally {
+    if (field.files[0] === file) {
+      dualProfileLoading = false;
+      updateRelayForm();
+    }
+  }
+};
 for (const [selector, kind] of [["#relay-profile", "https"], ["#quic-profile", "quic"]]) {
   $(selector).onchange = async event => {
     let profile;
@@ -1556,6 +1607,7 @@ for (const [selector, kind] of [["#relay-profile", "https"], ["#quic-profile", "
 }
 relayForm.onsubmit = async (event) => {
   event.preventDefault();
+  if (dualProfileLoading) return;
   const button = relayForm.querySelector("[type=submit]");
   button.disabled = true;
   try {
@@ -1564,7 +1616,8 @@ relayForm.onsubmit = async (event) => {
       role:fields.role.value, policy:fields.policy.disabled ? "manual" : fields.policy.value,
       issue_certificate:fields.role.value === "receiver" && fields.issue_certificate.checked,
       transport:relayForm.elements.transport.value,
-      peer:relayProfile, keep_peer:storedRelayPeer, quic_peer:quicProfile, keep_quic_peer:storedQuicPeer});
+      peer:relayProfile || dualProfile?.https, keep_peer:storedRelayPeer,
+      quic_peer:quicProfile || (quicAvailable ? dualProfile?.quic : undefined), keep_quic_peer:storedQuicPeer});
     $("#relay-dialog").close();
     toast(result.certificate_pending ? "درخواست صدور گواهی ثبت شد." : "مسیر ذخیره شد.");
     if (!$("#relay-method-back").hidden && currentPage !== "relays") selectPage("relays");
@@ -1612,7 +1665,8 @@ function relayCard(row, demo) {
   const actions = document.createElement("div");
   actions.className = "inventory-actions";
   if (row.role === "receiver") {
-    addRelayInfo(body, row.transport === "quic" ? "گیرندهٔ QUIC روی UDP" : "گیرندهٔ HTTPS", row.domain + " → " + socketLabel(row.target), "ltr");
+    const label = {dual:"گیرندهٔ QUIC و HTTPS", quic:"گیرندهٔ QUIC روی UDP", https:"گیرندهٔ HTTPS"}[row.transport] || "گیرندهٔ HTTPS";
+    addRelayInfo(body, label, row.domain + " → " + socketLabel(row.target), "ltr");
     if (row.certificate) {
       const {status, expires, managed} = row.certificate;
       const label = {ready:"معتبر", expired:"منقضی", invalid:"نیازمند بررسی", missing:"پیدا نشد"}[status];
@@ -1622,6 +1676,10 @@ function relayCard(row, demo) {
     listButton(actions, "دریافت فایل اتصال", () => operateRelay(row, "profile"));
   } else {
     addRelayInfo(body, "مسیر فعال", routeNames[row.selected] + " · " + (policyNames[row.policy] || policyNames.manual));
+    if (row.fallback) {
+      addRelayInfo(body, "آخرین استفاده از مسیر جایگزین", routeNames[row.fallback.from] + " → " + routeNames[row.fallback.to] + " · " +
+        new Date(row.fallback.time * 1000).toLocaleTimeString("fa-IR"));
+    }
     if (row.switched) {
       const reason = {failure:"خرابی مسیر", quality:"بهبود پایدار کیفیت", manual:"انتخاب دستی"}[row.switch_reason];
       addRelayInfo(body, "آخرین جابه‌جایی", new Date(row.switched * 1000).toLocaleString("fa-IR") + (reason ? " · " + reason : ""));

@@ -80,7 +80,7 @@ class Operations:
                 rules["forwards"] = [{"listen": port, "target": port, "protocol": "tcp"}]
         return rules
 
-    def review_creation(self, name, port, config, sockets):
+    def review_creation(self, name, port, config, sockets, link_limit):
         server = config["role"] == "server"
         if server and port in sockets["tcp"]:
             raise p.Problem("پورت انتخاب‌شده روی این میزبان در حال استفاده است.")
@@ -100,9 +100,23 @@ class Operations:
                   "forward": config.get("forward", []),
                   "socks": [row["listen"] for row in config.get("socks5", [])],
                   "kcp": {"mode": kcp["mode"], "mtu": kcp["mtu"], "conn": config["transport"]["conn"],
-                          "block": kcp.get("block") or "aes"},
+                          "block": kcp.get("block") or "aes", "link_limit": link_limit},
                   "native_checked": self.native_validation(config)}
         return report
+
+    def link_mtu(self, interface):
+        if self.demo:
+            return 1500
+        result = p.run("ip", "-j", "link", "show", "dev", interface, required=False)
+        if result.returncode:
+            return None
+        links = json.loads(result.stdout)
+        return links[0].get("mtu") if links else None
+
+    @staticmethod
+    def kcp_link_limit(link_mtu):
+        # IPv4 plus the longest TCP header emitted by this Paqet build.
+        return min(1500, link_mtu - 60) if isinstance(link_mtu, int) else None
 
     def native_validation(self, config):
         if self.demo or not os.access(p.PROBE_CORE, os.X_OK):
@@ -114,7 +128,8 @@ class Operations:
             out.flush()
             result = p.run(str(p.PROBE_CORE), "check", "-c", out.name, required=False)
         try:
-            accepted = not result.returncode and json.loads(result.stdout) == {"schema": "paqet-config-check-v1", "ok": True}
+            report = json.loads(result.stdout) if not result.returncode else None
+            accepted = isinstance(report, dict) and report.get("schema") == "paqet-config-check-v1" and report.get("ok") is True
         except ValueError:
             accepted = False
         if not accepted:
@@ -278,19 +293,27 @@ class Operations:
             raise p.Problem("پیش‌بررسی مسیر برای سمت کلاینت است.")
         route = manager.diagnose(name)
         mtu = row["mtu"]
-        report = {"route": route, "configured_mtu": mtu, "interface_mtu": None, "df_test": "unavailable"}
+        link_mtu = self.link_mtu(route["interface"])
+        report = {"route": route, "configured_mtu": mtu, "interface_mtu": link_mtu,
+                  "suggested_mtu": None, "packet_size": None, "df_test": "unavailable"}
         if self.demo:
-            return {**report, "interface_mtu": 1500, "df_test": "demo"}
-        links = json.loads(p.run("ip", "-j", "link", "show", "dev", route["interface"]).stdout)
-        report["interface_mtu"] = links[0].get("mtu") if links else None
+            return {**report, "df_test": "demo"}
         if mtu.isdecimal() and 50 <= int(mtu) <= 1500:
-            # Match an IPv4 packet of this size, including the 20-byte IPv4 and 8-byte ICMP headers.
-            result = p.run("ping", "-4", "-n", "-M", "do", "-W", "1", "-c", "1", "-s", str(int(mtu) - 28),
+            report["packet_size"] = int(mtu) + 60
+            limit = self.kcp_link_limit(link_mtu)
+            if limit is not None and int(mtu) > limit:
+                report.update(df_test="local_limit", suggested_mtu=limit if limit >= 256 else None)
+                return report
+            result = p.run("ping", "-4", "-n", "-M", "do", "-W", "1", "-c", "1", "-s", str(report["packet_size"] - 28),
                            route["target"], required=False)
+            output = result.stdout + result.stderr
             if result.returncode == 0:
                 report["df_test"] = "ok"
-            elif re.search(r"message too long|frag needed|mtu[= ]", result.stdout + result.stderr, re.I):
+            elif re.search(r"message too long|frag needed|mtu[= ]", output, re.I):
                 report["df_test"] = "too_large"
+                reported = re.search(r"\bmtu[= ]+(\d+)", output, re.I)
+                if reported and 256 <= (suggested := self.kcp_link_limit(int(reported[1]))) < int(mtu):
+                    report["suggested_mtu"] = suggested
             else:
                 report["df_test"] = "inconclusive"
         return report

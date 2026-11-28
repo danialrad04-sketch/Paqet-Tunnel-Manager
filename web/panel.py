@@ -449,7 +449,11 @@ class Manager:
         self.check_name_available(name)
         if guided:
             self.set_create_network(config, port)
-            report = self.operations.review_creation(name, port, config, sockets)
+            link_limit = self.operations.kcp_link_limit(self.operations.link_mtu(config["network"]["interface"]))
+            kcp = config["transport"]["kcp"]
+            if data.get("auto_mtu") is True and link_limit is not None and 256 <= link_limit < kcp["mtu"]:
+                kcp["mtu"] = link_limit
+            report = self.operations.review_creation(name, port, config, sockets, link_limit)
             if preview:
                 return report
             if data.get("confirmed") != report:
