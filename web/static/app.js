@@ -2219,18 +2219,58 @@ const dnsSettings = $("#dns-settings");
 const dnsCustomerForm = $("#dns-customer-form");
 let dnsReport;
 let dnsCustomerID;
+let dnsPeer;
+let dnsTunnelNames = [];
+
+function renderDNSMode() {
+  const {mode, tunnel, link_port: port} = dnsSettings.elements;
+  const origin = mode.value === "origin";
+  const entry = mode.value === "entry";
+  $("#gaming-dns").querySelectorAll(".dns-client-only").forEach(element => { element.hidden = origin; });
+  $("#dns-origin-port").hidden = !origin;
+  $("#dns-tunnel-fields").hidden = !entry;
+  $("#dns-upstream-field").hidden = entry;
+  $("#dns-link-port").hidden = Boolean(tunnel.value);
+  port.disabled = !entry || Boolean(tunnel.value);
+  port.required = !port.disabled;
+  $("#dns-mode-hint").textContent = origin ? "گیرنده روی loopback خارج باز می‌شود. از فایل اتصال در پنل ایران استفاده کنید." :
+    entry ? "مشتری به IP ایران وصل می‌شود. پاسخ DNS و HTTPS انتخابی از تونل فعلی عبور می‌کند." :
+      "DNS و دروازهٔ HTTPS روی همین میزبان اجرا می‌شوند.";
+  $("#dns-export").hidden = !origin || !(dnsReport?.settings.mode === "origin" && dnsReport.settings.enabled);
+}
+dnsSettings.elements.mode.onchange = dnsSettings.elements.tunnel.onchange = renderDNSMode;
+
+function renderDNSCertificate(job) {
+  const status = $("#dns-certificate-result");
+  status.hidden = !job;
+  status.textContent = job ? {running:"در حال دریافت گواهی…", ready:"گواهی آماده است. تنظیمات را ذخیره کنید.", error:job.error}[job.status] : "";
+  $("#dns-certificate").disabled = job?.status === "running";
+}
 
 function renderGamingDNS(data, updateSettings = false) {
   dnsReport = data;
   const {settings, suggestions, customers} = data;
-  $("#dns-state").textContent = data.demo ? "نسخهٔ نمایشی" : data.online ? "شنوندهٔ DNS فعال است" :
+  const origin = settings.mode === "origin";
+  $("#dns-state").textContent = data.demo ? "نسخهٔ نمایشی" : data.online ? (origin ? "گیرندهٔ تونلی فعال است" : "شنوندهٔ DNS فعال است") :
     settings.enabled ? "شنونده در دسترس نیست" : "سرویس غیرفعال است";
-  $("#dns-endpoint").textContent = settings.address ? "DNS مشتریان " + settings.address : "پس از راه‌اندازی، نشانی اتصال اینجا نمایش داده می‌شود.";
+  $("#dns-endpoint").textContent = origin ? "شنود خصوصی خارج · 127.0.0.1:" + settings.origin_port :
+    settings.address ? "DNS مشتریان " + settings.address : "پس از راه‌اندازی، نشانی اتصال اینجا نمایش داده می‌شود.";
   const count = customers.filter(customer => customer.enabled && !customer.expired).length;
-  $("#dns-count").hidden = false;
+  $("#dns-count").hidden = origin;
   $("#dns-count").textContent = digits.format(count) + " اشتراک فعال";
   if (updateSettings) {
-    for (const key of ["bind", "address", "upstream"]) dnsSettings.elements[key].value = settings[key];
+    for (const key of ["bind", "address", "upstream", "activation_domain", "link_port"]) dnsSettings.elements[key].value = settings[key] ?? "";
+    dnsSettings.elements.mode.value = settings.mode || "direct";
+    dnsSettings.elements.origin_port.value = settings.origin_port || 24553;
+    dnsSettings.elements.log_sites.checked = Boolean(settings.log_sites);
+    if (data.tunnels) dnsTunnelNames = data.tunnels;
+    const tunnel = dnsSettings.elements.tunnel;
+    tunnel.replaceChildren(new Option("فوروارد دستی موجود", ""), ...dnsTunnelNames.map(name => new Option(name, name)));
+    if (settings.tunnel && !dnsTunnelNames.includes(settings.tunnel)) tunnel.append(new Option(settings.tunnel, settings.tunnel));
+    tunnel.value = settings.tunnel || (dnsTunnelNames.length === 1 ? dnsTunnelNames[0] : "");
+    $("#dns-peer-status").textContent = settings.target_port ? `گیرندهٔ ثبت‌شده: 127.0.0.1:${settings.target_port}` : "فایل را از گیرندهٔ خارج بگیرید.";
+    dnsPeer = undefined;
+    $("#dns-peer-file").value = "";
     if (suggestions) {
       $("#dns-addresses").replaceChildren(...suggestions.addresses.map(address => new Option(address)));
       if (!settings.bind) dnsSettings.elements.bind.value = suggestions.bind;
@@ -2248,16 +2288,30 @@ function renderGamingDNS(data, updateSettings = false) {
       return field;
     }));
   }
+  renderDNSMode();
+  renderDNSCertificate(data.certificate_job);
   showError("#dns-error", data.error);
+  $("#dns-activity-card").hidden = !settings.log_sites || origin;
+  const activity = $("#dns-activity");
+  activity.replaceChildren();
+  const treatments = {rewrite:"هدایت DNS", "dns-tunnel":"DNS از تونل", "dns-direct":"DNS مستقیم",
+    "tls-tunnel":"اتصال HTTPS از تونل", "tls-direct":"اتصال HTTPS مستقیم"};
+  for (const item of data.activity || []) {
+    const customer = customers.find(row => row.id === item.customer);
+    listEntry(activity, item.host, [treatments[item.route], customer?.label ?? "مشتری حذف‌شده", item.ok ? "موفق" : "ناموفق",
+      item.ms + " ms", new Date(item.time * 1000).toLocaleTimeString("fa-IR")].join(" · "));
+  }
+  if (!activity.children.length) listEntry(activity, "هنوز فعالیتی ثبت نشده است.");
   const rows = $("#dns-customers");
   rows.replaceChildren();
   $("#dns-empty").hidden = Boolean(customers.length);
   for (const row of customers) {
     const status = !row.enabled ? "تعلیق‌شده" : row.expired ? "منقضی" : "فعال";
-    const line = listEntry(rows, row.label + " · " + status, row.addresses.join("، "));
+    const addresses = [...new Set([...row.addresses, row.activation_ip].filter(Boolean))];
+    const line = listEntry(rows, row.label + " · " + status, addresses.join("، ") || "در انتظار ثبت IP");
     const stats = document.createElement("small");
     stats.className = "muted";
-    stats.textContent = "اعتبار تا " + new Date(row.expires * 1000).toLocaleDateString("fa-IR") +
+    stats.textContent = (data.plans?.[row.plan]?.[0] || "سفارشی") + " · اعتبار تا " + new Date(row.expires * 1000).toLocaleDateString("fa-IR") +
       " · " + digits.format(row.queries) + " پاسخ از زمان راه‌اندازی";
     line.append(stats);
     listButton(line, "ویرایش یا تمدید", async () => openDNSCustomer(row));
@@ -2269,13 +2323,45 @@ function renderGamingDNS(data, updateSettings = false) {
   }
 }
 
-async function loadGamingDNS() {
+async function loadGamingDNS(updateSettings = true) {
   try {
-    renderGamingDNS(await api("gaming-dns"), true);
+    renderGamingDNS(await api("gaming-dns"), updateSettings);
   } catch (error) {
     showError("#dns-error", error.message);
   }
 }
+$("#dns-activity-refresh").onclick = () => loadGamingDNS(false);
+
+$("#dns-peer-file").onchange = async event => {
+  const field = event.target;
+  const file = field.files[0];
+  dnsPeer = undefined;
+  showError("#dns-error");
+  try {
+    const profile = await jsonFile(field);
+    if (!profile || field.files[0] !== file) return;
+    if (profile.format !== "paqet-gaming-dns-v1" || !Array.isArray(profile.services) || !/^[a-f0-9]{64}$/.test(profile.key)) {
+      throw new Error("فایل اتصال DNS گیرندهٔ خارج معتبر نیست.");
+    }
+    dnsPeer = profile;
+    $("#dns-peer-status").textContent = `گیرندهٔ فایل: 127.0.0.1:${profile.port}`;
+    $("#dns-presets").querySelectorAll("input").forEach(input => { input.checked = profile.services.includes(input.value); });
+  } catch (error) { showError("#dns-error", error.message); }
+};
+
+$("#dns-export").onclick = async () => {
+  try { downloadJson("paqet-gaming-dns-peer.json", await api("gaming-dns", {action:"profile"})); }
+  catch (error) { showError("#dns-error", error.message); }
+};
+
+$("#dns-certificate").onclick = async () => {
+  try {
+    renderDNSCertificate(await api("gaming-dns", {action:"certificate", domain:dnsSettings.elements.activation_domain.value.trim()}));
+  } catch (error) { showError("#dns-error", error.message); }
+};
+setInterval(() => {
+  if (currentPage === "gaming-dns" && $("#dns-certificate").disabled && !document.hidden) loadGamingDNS(false);
+}, 3000);
 
 dnsSettings.onsubmit = async event => {
   event.preventDefault();
@@ -2284,9 +2370,11 @@ dnsSettings.onsubmit = async event => {
   button.disabled = true;
   showError("#dns-error");
   try {
-    const report = await api("gaming-dns", {action:"settings", bind:fields.get("bind").trim(),
+    const report = await api("gaming-dns", {action:"settings", bind:fields.get("bind").trim(), mode:fields.get("mode"),
       address:fields.get("address").trim(), upstream:fields.get("upstream"),
-      services:fields.getAll("services"), enabled:fields.has("enabled")});
+      services:fields.getAll("services"), enabled:fields.has("enabled"), origin_port:fields.get("origin_port"),
+      link_port:fields.get("link_port"), tunnel:fields.get("tunnel"), profile:dnsPeer,
+      activation_domain:fields.get("activation_domain").trim(), log_sites:fields.has("log_sites")});
     renderGamingDNS(report, true);
     toast("تنظیمات DNS اعمال شد.");
   } catch (error) { showError("#dns-error", error.message); }
@@ -2302,7 +2390,10 @@ $("#dns-check").onclick = async () => {
     const report = await api("gaming-dns", {action:"check", upstream:dnsSettings.elements.upstream.value});
     $("#dns-addresses").replaceChildren(...report.addresses.map(address => new Option(address)));
     const status = report.upstream ? "پاسخ DNS رمزنگاری‌شده دریافت شد. " + report.ms + " ms" : "هیچ‌یک از بالادست‌های رمزنگاری‌شده پاسخ معتبر نداد.";
-    showError("#dns-check-result", status + "\nنشانی‌های میزبان " + (report.addresses.join("، ") || "—"));
+    const route = report.link === null ? "" : report.link ? `\nپاسخ گیرنده از تونل ${report.link_ms} ms` : "\nگیرندهٔ خارج از طریق تونل پاسخ نداد.";
+    const missing = report.missing?.length ? "\nبسته‌های غیرفعال در خارج " + report.missing.join("، ") : "";
+    showError("#dns-check-result", status + route + missing + "\nنشانی‌های میزبان " +
+      (report.addresses.join("، ") || "—") + (report.error ? "\n" + report.error : ""));
   } catch (error) { showError("#dns-check-result", error.message); }
   finally { button.disabled = false; }
 };
@@ -2310,6 +2401,10 @@ $("#dns-check").onclick = async () => {
 function openDNSCustomer(row) {
   dnsCustomerID = row?.id;
   dnsCustomerForm.reset();
+  const plan = dnsCustomerForm.elements.plan;
+  plan.replaceChildren(...Object.entries(dnsReport?.plans || {}).map(([key, info]) => new Option(info[0], key)));
+  plan.value = row?.plan || (row ? "custom" : "monthly");
+  dnsCustomerForm.elements.addresses.required = !dnsReport?.activation;
   if (row) {
     dnsCustomerForm.elements.label.value = row.label;
     dnsCustomerForm.elements.addresses.value = row.addresses.join("\n");
@@ -2318,15 +2413,18 @@ function openDNSCustomer(row) {
   showError("#dns-customer-error");
   $("#dns-customer-dialog").showModal();
 }
+dnsCustomerForm.elements.plan.onchange = () => {
+  dnsCustomerForm.elements.days.value = dnsReport.plans[dnsCustomerForm.elements.plan.value]?.[1] ?? "";
+};
 $("#dns-add").onclick = () => openDNSCustomer();
 dnsCustomerForm.onsubmit = async event => {
   event.preventDefault();
   const button = dnsCustomerForm.querySelector("[type=submit]");
-  const {label, addresses, days} = Object.fromEntries(new FormData(dnsCustomerForm));
+  const {label, addresses, days, plan} = Object.fromEntries(new FormData(dnsCustomerForm));
   button.disabled = true;
   showError("#dns-customer-error");
   try {
-    renderGamingDNS(await api("gaming-dns", {action:"save", id:dnsCustomerID, label, days,
+    renderGamingDNS(await api("gaming-dns", {action:"save", id:dnsCustomerID, label, days, plan,
       addresses:addresses.trim().split(/[\s,،]+/).filter(Boolean)}));
     $("#dns-customer-dialog").close();
     toast("دسترسی مشتری ذخیره شد.");
@@ -2340,19 +2438,28 @@ async function changeDNSCustomer(action, customer) {
 }
 
 async function downloadDNSGuide(customer) {
+  let link;
+  try {
+    if (dnsReport.activation) link = (await api("gaming-dns", {action:"activation-link", id:customer.id})).url;
+  } catch (error) { showError("#dns-error", error.message); return; }
+  const remaining = Math.max(0, Math.ceil((customer.expires - Date.now() / 1000) / 3600));
+  const expiry = new Intl.DateTimeFormat("fa-IR", {timeZone:"Asia/Tehran", dateStyle:"short", timeStyle:"medium"});
   const content = [
     "راهنمای DNS گیمینگ",
     "اشتراک " + customer.label,
     "DNS اصلی " + dnsReport.settings.address,
-    "اعتبار تا " + new Date(customer.expires * 1000).toLocaleDateString("fa-IR"),
+    "اعتبار تا " + expiry.format(new Date(customer.expires * 1000)) + " به وقت تهران",
+    "زمان باقی‌مانده " + digits.format(Math.floor(remaining / 24)) + " روز و " + digits.format(remaining % 24) + " ساعت",
+    ...(link ? ["لینک ثبت IP " + link, "گوشی و دستگاه بازی را به یک اینترنت مشترک وصل کنید. لینک ثبت IP را در گوشی باز کنید."] : []),
+    ...(dnsReport.activation ? ["DNS رمزنگاری‌شده برای مرورگر و برنامه‌های سازگار با DoH " + dnsReport.activation + "/dns-query"] : []),
     "",
     "در تنظیمات شبکهٔ کنسول، رایانه یا روتر، DNS دستی را انتخاب کنید و نشانی بالا را وارد کنید.",
     "اگر اینترنت یا IPv4 عمومی شما تغییر کرد، نشانی تازه را برای مدیر سرویس بفرستید.",
     "برای ارزیابی، ورود یا فروشگاه بازی موردنظر را باز کنید.",
   ].join("\n");
-  const link = document.createElement("a");
-  link.download = "gaming-dns-setup.txt";
-  link.href = URL.createObjectURL(new Blob([content], {type:"text/plain;charset=utf-8"}));
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const download = document.createElement("a");
+  download.download = "gaming-dns-setup.txt";
+  download.href = URL.createObjectURL(new Blob([content], {type:"text/plain;charset=utf-8"}));
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(download.href), 1000);
 }

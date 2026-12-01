@@ -53,7 +53,7 @@ The bootstrap downloads the panel files from GitHub and installs the checksum-ve
 
 **Panel updates** are checked and installed with one click from the web interface. The panel lists recent commits from GitHub's main branch, verifies the selected revision again before installation, and restores its previous application files if installation fails. The update restarts the panel and may interrupt managed relay connections.
 
-**Gaming DNS** provisions IPv4 DNS over UDP and TCP with an expiring customer allowlist, encrypted upstream DNS, and a TLS passthrough gateway for selected game-service domains. The panel issues a setup guide for each customer and supports manual subscription renewal and suspension. Run it on the host that should provide the outbound IP. See [Gaming DNS setup](README.fa.md#dns-گیمینگ) for ports and compatibility.
+**Gaming DNS** provisions IPv4 DNS over UDP and TCP with expiring customer access and TLS passthrough for selected domains. An Iranian entry can authenticate customers and carry decisions and selected HTTPS connections over an existing Paqet TCP forward to a loopback-only overseas receiver. Time-limited plans, HTTPS IP registration links and an optional domain activity view are available. See [Gaming DNS setup](README.fa.md#dns-گیمینگ) for topology and ports.
 
 **Client recovery** exports an encrypted bundle for one IPv4 Paqet client. On a replacement host, import it from the tunnel inventory, review the detected network and listener checks, and create a service pointed at the same overseas server. Keep the bundle and recovery phrase separately. DNS, firewall rules, and managed relay listeners are configured separately.
 

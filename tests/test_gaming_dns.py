@@ -1,5 +1,6 @@
 """Exercise subscriber access, DNS wire replies and TLS hostname routing."""
 import asyncio
+import base64
 from pathlib import Path
 import socket
 import ssl
@@ -167,3 +168,121 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
                 writer.close()
                 await writer.wait_closed()
         self.assertEqual(seen, [allowed])
+
+    async def test_entry_routes_dns_and_https_to_authenticated_origin(self):
+        address = "127.0.0.1"
+        outside = self.service
+        port = free_port()
+        report = await outside.save_settings({"mode": "origin", "origin_port": port, "enabled": True,
+                                              "services": ["playstation"]})
+        self.addCleanup(outside.close_listeners)
+        pair_key = (await outside.profile())["key"]
+        self.assertNotIn(pair_key, str(report))
+        inside = gaming.GamingDNS(outside.file.parent, self.loop, demo=True)
+        inside.demo = False
+        inside.state["settings"] = {**self.settings, "mode": "entry", "key": pair_key,
+                                    "link_port": port, "log_sites": True}
+
+        async def upstream(message, provider, **options):
+            reply = dns.message.make_response(message)
+            reply.answer.append(dns.rrset.from_text("example.org.", 30, "IN", "A", "9.9.9.9"))
+            return reply
+
+        outside.resolver = upstream
+        self.assertEqual(await inside.link_catalog(inside.state["settings"]), ["playstation"])
+        self.assertIsNone(await inside.link_catalog({**inside.state["settings"], "key": "b3" * 32}))
+        wire = await inside.answer(dns.message.make_query("example.org", "A").to_wire(), "client")
+        self.assertEqual(dns.message.from_wire(wire).answer[0][0].address, "9.9.9.9")
+        self.assertEqual(inside.recent[0]["route"], "dns-tunnel")
+        wire = await inside.answer(dns.message.make_query("id.playstation.com", "A").to_wire(), "client")
+        self.assertEqual(dns.message.from_wire(wire).answer[0][0].address, inside.state["settings"]["address"])
+
+        async def backend(reader, writer):
+            try:
+                host, _ = await gaming.read_hello(reader)
+                writer.write(host.encode("ascii"))
+                await writer.drain()
+            finally:
+                writer.close()
+
+        destination = await asyncio.start_server(backend, address, 0)
+        self.addCleanup(destination.close)
+
+        async def dial(host, settings):
+            self.assertEqual(host, "id.playstation.com")
+            return await asyncio.open_connection(address, destination.sockets[0].getsockname()[1])
+
+        outside.dial_destination = dial
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="id.playstation.com")
+        with self.assertRaises(ssl.SSLWantReadError):
+            client.do_handshake()
+        reader, writer = await asyncio.wait_for(gaming.dns_link.open_tls(port, pair_key, outgoing.read()), 2)
+        try:
+            writer.write_eof()
+            self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"id.playstation.com")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_activation_replaces_only_the_self_registered_address(self):
+        service = self.service
+        service.demo = True
+        service.state["settings"] = {**self.settings, "activation_domain": "activate.example.org"}
+        report = await service.customer({"action": "save", "label": "Test", "addresses": [], "days": "30", "plan": "monthly"})
+        key = report["customers"][0]["id"]
+        url = (await service.activation_link(key))["url"]
+        token = url.rsplit("/", 1)[-1]
+        self.assertNotIn(token, str(await service.view()))
+        for index in (8, 9, 10):
+            address = f"8.8.8.{index}"
+            await service.enroll(token, address, True)
+            self.assertEqual(service.authorize(address), key)
+        self.assertIsNone(service.authorize("8.8.8.8"))
+        with self.assertRaises(relay.p.Problem):
+            await service.enroll(token, "8.8.8.11", True)
+        await service.customer({"action": "toggle", "id": key})
+        with self.assertRaises(relay.p.Problem):
+            await service.enroll(token, "8.8.8.10", False)
+
+    async def test_automatic_paqet_forward_is_reused_and_can_be_reverted(self):
+        manager = relay.p.Manager(True)
+        name = "tehran-edge"
+        original = manager.full_config(name)["yaml"]
+        port, rollback = manager.gaming_dns_forward(name, 24777)
+        self.assertIn({"listen": f"127.0.0.1:{port}", "target": "127.0.0.1:24777", "protocol": "tcp"},
+                      manager.full_config(name)["forwards"])
+        self.assertEqual(manager.gaming_dns_forward(name, 24777), (port, None))
+        manager.replace_config(name, rollback)
+        self.assertEqual(manager.full_config(name)["yaml"], original)
+
+    async def test_doh_is_limited_to_enrolled_clients(self):
+        service, address = self.service, "127.0.0.1"
+        service.demo = True
+        service.commit({"settings": {**self.settings, "activation_domain": "activate.example.org"}, "customers": {
+            "test": {"label": "Test", "addresses": [address], "expires": 4_000_000_000, "enabled": True}}})
+        listener = await asyncio.start_server(service.activation, address, 0)
+        self.addCleanup(listener.close)
+        port = listener.sockets[0].getsockname()[1]
+        payload = dns.message.make_query("id.playstation.com", "A").to_wire()
+        encoded = base64.urlsafe_b64encode(payload).rstrip(b"=")
+        get = b"GET /dns-query?dns=" + encoded + b" HTTP/1.1\r\nHost: activate.example.org\r\n\r\n"
+        post = (b"POST /dns-query HTTP/1.1\r\nContent-Type: application/dns-message\r\nContent-Length: "
+                + str(len(payload)).encode() + b"\r\n\r\n" + payload)
+
+        async def exchange(message):
+            reader, writer = await asyncio.open_connection(address, port)
+            try:
+                writer.write(message)
+                await writer.drain()
+                return await asyncio.wait_for(reader.read(), 1)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        for request in (get, post):
+            headers, response = (await exchange(request)).split(b"\r\n\r\n", 1)
+            self.assertIn(b"200 OK", headers)
+            self.assertEqual(dns.message.from_wire(response).answer[0][0].address, self.settings["address"])
+        await service.customer({"action": "toggle", "id": "test"})
+        self.assertIn(b"403 Forbidden", await exchange(get))

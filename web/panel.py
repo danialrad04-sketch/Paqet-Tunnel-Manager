@@ -566,6 +566,36 @@ WantedBy=multi-user.target
                 raise Problem("حجم تنظیمات بیشتر از ۲۵۶ کیلوبایت است.")
         return {"yaml": text, "forwards": mapping(yaml.safe_load(text)).get("forward") or [], "revision": hashlib.sha256(text.encode()).hexdigest()}
 
+    def gaming_dns_forward(self, name, target_port):
+        rows = self.inventory()
+        row = next((item for item in rows if item["name"] == name and item["role"] == "client" and item["state"] == "active"), None)
+        if not row:
+            raise Problem("یک تونل کلاینت فعال Paqet را انتخاب کنید.")
+        current = self.full_config(name)
+        config = self.parse_configuration(current["yaml"])
+        target = f"127.0.0.1:{target_port}"
+        for rule in config.get("forward") or []:
+            if rule.get("protocol") == "tcp" and rule.get("target") == target:
+                host, port = endpoint(rule.get("listen"), True)
+                if host == "127.0.0.1" and port >= 1024:
+                    return port, None
+        used = set(self.operations.listeners()["tcp"]) | {self.panel_port}
+        for item in rows:
+            for rule in item.get("forwards", []):
+                suffix = rule.get("listen", "").rsplit(":", 1)[-1]
+                if rule.get("protocol") == "tcp" and suffix.isdecimal():
+                    used.add(int(suffix))
+        for rule in config.get("socks5") or []:
+            used.add(endpoint(rule.get("listen"), True)[1])
+        port = next((candidate for candidate in range(24553, 24653) if candidate not in used), None)
+        if port is None:
+            raise Problem("پورت محلی آزاد برای انتقال DNS پیدا نشد.")
+        config["forward"] = [*(config.get("forward") or []), {"listen": f"127.0.0.1:{port}", "target": target, "protocol": "tcp"}]
+        updated = yaml.safe_dump(config, sort_keys=False)
+        self.replace_config(name, {"revision": current["revision"], "yaml": updated})
+        revision = hashlib.sha256(updated.encode()).hexdigest()
+        return port, {"revision": revision, "yaml": current["yaml"]}
+
     def replace_config(self, name, data):
         current = self.full_config(name)
         if data.get("revision") != current["revision"]:
@@ -1109,17 +1139,44 @@ class Panel(BaseHTTPRequestHandler):
             elif method == "GET" and path == "/api/gaming-dns":
                 dns_service = self.server.gaming_dns
                 report = dns_service.call("view")
-                if not report["settings"]["bind"] or not report["settings"]["address"]:
+                if report["settings"].get("mode") != "origin" and (not report["settings"]["bind"] or not report["settings"]["address"]):
                     report["suggestions"] = dns_service.call("suggest", host.rsplit(":", 1)[0])
+                report["tunnels"] = [row["name"] for row in manager.inventory()
+                                     if row["role"] == "client" and row["state"] == "active"]
                 self.answer(200, report)
             elif method == "POST" and path == "/api/gaming-dns":
                 data = self.payload()
                 service = self.server.gaming_dns
                 action = data.get("action")
                 if action == "settings":
-                    result = service.call("save_settings", data)
+                    rollback = None
+                    if data.get("mode") == "entry" and data.get("enabled") is True and data.get("tunnel"):
+                        from gaming_dns import pairing_profile
+                        if data.get("profile") is not None:
+                            port, _ = pairing_profile(data["profile"])
+                        else:
+                            port = service.call("view")["settings"].get("target_port")
+                        if not port:
+                            raise Problem("فایل اتصال گیرندهٔ خارج را وارد کنید.")
+                        data["link_port"], rollback = manager.gaming_dns_forward(data["tunnel"], port)
+                    try:
+                        result = service.call("save_settings", data)
+                    except (Problem, OSError):
+                        if rollback:
+                            try:
+                                manager.replace_config(data["tunnel"], rollback)
+                            except (OSError, Problem, subprocess.SubprocessError) as error:
+                                logging.exception("Could not restore the tunnel after Gaming DNS pairing")
+                                raise Problem("اتصال DNS اعمال نشد و بازگشت تنظیم تونل نیاز به بررسی دارد.") from error
+                        raise
                 elif action == "check":
                     result = service.call("check", data.get("upstream"))
+                elif action == "profile":
+                    result = service.call("profile")
+                elif action == "certificate":
+                    result = service.call("certificate", data.get("domain"))
+                elif action == "activation-link":
+                    result = service.call("activation_link", data.get("id"))
                 elif action in ("save", "toggle", "delete"):
                     result = service.call("customer", data)
                 else:
@@ -1297,6 +1354,7 @@ def main():
         server.relay = Relay(STATE, options.demo, port)
         server.gaming_dns = GamingDNS(STATE, server.relay.loop, options.demo)
         asyncio.run_coroutine_threadsafe(server.gaming_dns.start(), server.relay.loop)
+        asyncio.run_coroutine_threadsafe(server.gaming_dns.refresh_certificate(), server.relay.loop)
         server.updates = Updates(STATE, options.demo)
         server.token_hash = hashlib.sha256(token.encode()).digest()
         server.sessions, server.attempts = {}, []
