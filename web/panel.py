@@ -1,5 +1,6 @@
 """Local Paqet administration and isolated UI demo."""
 import argparse
+import asyncio
 from collections import Counter
 from copy import deepcopy
 import hashlib
@@ -1105,6 +1106,25 @@ class Panel(BaseHTTPRequestHandler):
                 self.answer(202, self.server.updates.view())
             elif method == "GET" and path == "/api/overview":
                 self.answer(200, {**manager.health(), "quic": bool(self.server.relay.quic) or manager.demo})
+            elif method == "GET" and path == "/api/gaming-dns":
+                dns_service = self.server.gaming_dns
+                report = dns_service.call("view")
+                if not report["settings"]["bind"] or not report["settings"]["address"]:
+                    report["suggestions"] = dns_service.call("suggest", host.rsplit(":", 1)[0])
+                self.answer(200, report)
+            elif method == "POST" and path == "/api/gaming-dns":
+                data = self.payload()
+                service = self.server.gaming_dns
+                action = data.get("action")
+                if action == "settings":
+                    result = service.call("save_settings", data)
+                elif action == "check":
+                    result = service.call("check", data.get("upstream"))
+                elif action in ("save", "toggle", "delete"):
+                    result = service.call("customer", data)
+                else:
+                    raise Problem("عملیات DNS معتبر نیست.")
+                self.answer(200, result)
             elif method == "GET" and path == "/api/relays":
                 self.answer(200, self.server.relay.call("view"))
             elif method == "POST" and path == "/api/relays":
@@ -1252,6 +1272,7 @@ class LocalServer(HTTPServer):
 
 def main():
     sys.modules.setdefault("panel", sys.modules[__name__])
+    from gaming_dns import GamingDNS
     from relay import Relay
     from updates import Updates
 
@@ -1274,6 +1295,8 @@ def main():
         port = server.server_port
         server.manager = Manager(options.demo, port)
         server.relay = Relay(STATE, options.demo, port)
+        server.gaming_dns = GamingDNS(STATE, server.relay.loop, options.demo)
+        asyncio.run_coroutine_threadsafe(server.gaming_dns.start(), server.relay.loop)
         server.updates = Updates(STATE, options.demo)
         server.token_hash = hashlib.sha256(token.encode()).digest()
         server.sessions, server.attempts = {}, []

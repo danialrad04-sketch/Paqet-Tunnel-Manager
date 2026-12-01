@@ -65,7 +65,7 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     { echo 'Missing panel files. Use bootstrap-web.sh for installation from GitHub.' >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 /usr/bin/apt-get update
-/usr/bin/apt-get install -y python3 python3-yaml python3-cryptography libpcap-dev iptables iproute2 iputils-ping curl ca-certificates certbot git
+/usr/bin/apt-get install -y python3 python3-yaml python3-dnspython python3-cryptography libpcap-dev iptables iproute2 iputils-ping curl ca-certificates certbot git
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 
@@ -127,13 +127,13 @@ if [[ $with_quic == yes ]]; then
     fi
 fi
 if [[ -x $quic_python ]]; then
-    if ! "$quic_python" -c 'from importlib.metadata import version; import aioquic, yaml; assert version("aioquic") == "1.9.2"'; then
+    if ! "$quic_python" -c 'from importlib.metadata import version; import aioquic, dns, yaml; assert version("aioquic") == "1.9.2"'; then
         echo 'The QUIC environment is incomplete. Run the installer again with --with-quic.' >&2
         exit 1
     fi
     panel_python=$quic_python
 fi
-install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates}.py /opt/paqet-panel/
+install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns}.py /opt/paqet-panel/
 install -m 0755 "$source_dir"/web/{packet-rules,update-panel}.sh /opt/paqet-panel/
 install -m 0644 "$source_dir"/web/static/*.html "$source_dir"/web/static/*.css "$source_dir"/web/static/*.js /opt/paqet-panel/static/
 install -m 0644 "$source_dir"/web/static/fonts/* /opt/paqet-panel/static/fonts/

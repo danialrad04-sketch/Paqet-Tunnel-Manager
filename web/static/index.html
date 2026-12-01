@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=dual-transport">
-<script src="/app.js?v=dual-transport" defer></script>
+<link rel="stylesheet" href="/styles.css?v=gaming-dns">
+<script src="/app.js?v=gaming-dns" defer></script>
 </head>
 <body>
 
@@ -40,6 +40,7 @@
     <nav aria-label="بخش‌های پنل">
       <button data-page="overview" class="selected" aria-current="page"><span data-icon="grid"></span>نمای کلی</button>
       <button data-page="tunnels"><span data-icon="route"></span>تونل‌ها<span id="nav-count" class="nav-count" hidden></span></button>
+      <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
       <button data-page="relays"><span data-icon="radar"></span>مسیرها و پایش</button>
       <button data-page="host"><span data-icon="server"></span>میزبان</button>
       <button data-page="servers"><span data-icon="archive"></span>سرورها و آرشیو</button>
@@ -197,6 +198,51 @@
           <div class="card-head"><div><h2>وضعیت شبکه و سیستم</h2><p class="muted">رابط‌ها، جدول مسیر اصلی و پورت‌های شنود</p></div><button class="btn outline sm" id="load-report"><span data-icon="refresh"></span>تازه‌سازی</button></div>
           <p class="error banner" id="report-error" role="alert" hidden></p>
           <div id="host-report" class="card-body"></div>
+        </article>
+      </section>
+
+
+      <section id="gaming-dns" class="page" hidden>
+        <div class="page-head">
+          <div><h1>DNS گیمینگ</h1><p class="muted">راه‌اندازی DNS اختصاصی و مدیریت دسترسی هر مشتری</p></div>
+          <button type="button" class="btn outline" id="dns-check"><span data-icon="radar"></span>بررسی میزبان و بالادست</button>
+        </div>
+        <div class="dns-banner card">
+          <span class="tile-icon" data-icon="globe"></span>
+          <div><strong id="dns-state">در حال دریافت وضعیت…</strong><p id="dns-endpoint" class="muted"></p></div>
+          <span id="dns-count" class="badge neutral" hidden></span>
+        </div>
+        <p id="dns-check-result" class="route-result" role="status" hidden></p>
+        <p id="dns-error" class="error banner" role="alert" hidden></p>
+        <div class="dns-layout">
+          <article class="card">
+            <div class="card-head"><div><h2>تنظیمات سرویس</h2><p class="muted">برای خروجی خارج، سرویس را در پنل همان سرور راه‌اندازی کنید.</p></div></div>
+            <form id="dns-settings" class="card-body form-grid">
+              <label class="field">IPv4 رابط میزبان<input name="bind" list="dns-addresses" dir="ltr" placeholder="IPv4 محلی"><small class="muted">نشانی رابطی که سرویس روی آن گوش می‌دهد.</small></label>
+              <datalist id="dns-addresses"></datalist>
+              <label class="field">IPv4 عمومی سرویس<input name="address" dir="ltr" placeholder="IPv4 مشتریان"><small class="muted">نشانی قابل دسترسی از دستگاه مشتری.</small></label>
+              <label class="field wide">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoT</option><option value="quad9">Quad9 · DoT</option></select></label>
+              <fieldset class="dns-presets wide"><legend>دامنه‌های عبوری از دروازهٔ HTTPS</legend><div id="dns-presets"></div></fieldset>
+              <p class="muted wide">DNS روی TCP و UDP پورت ۵۳ گوش می‌دهد. بسته‌های انتخابی به TCP پورت ۴۴۳ همین سرور نیاز دارند. برای آن‌ها پورت‌های لازم را در فایروال سرور و دیتاسنتر مجاز کنید.</p>
+              <label class="route-check wide"><input name="enabled" type="checkbox"> فعال کردن سرویس</label>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="check"></span>ذخیره و اعمال</button></div>
+            </form>
+          </article>
+          <article class="card">
+            <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
+            <div class="card-body">
+              <ul id="dns-customers" class="admin-list"></ul>
+              <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
+            </div>
+          </article>
+        </div>
+        <article class="card">
+          <div class="card-head"><div><h2>تحویل سرویس به مشتری</h2><p class="muted">گام‌های راه‌اندازی روی کنسول، رایانه یا روتر</p></div></div>
+          <ol class="card-body dns-guide">
+            <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
+            <li>از کارت مشتری، راهنمای اتصال را بردارید. IPv4 سرویس را به‌عنوان DNS دستی در دستگاه یا روتر تنظیم کنید.</li>
+            <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. ترافیک UDP خود بازی مستقیم می‌ماند.</li>
+          </ol>
         </article>
       </section>
 
@@ -467,6 +513,20 @@
       <pre class="terminal" id="yaml-diff" dir="ltr" hidden></pre>
       <p class="error" id="yaml-error" hidden role="alert"></p></div>
     <div class="modal-foot"><button class="btn primary" type="submit"><span data-icon="save"></span>ذخیره و اعمال</button><button type="button" id="preview-yaml" class="btn outline"><span data-icon="search"></span>پیش‌نمایش تغییرات</button><button type="button" data-close class="btn outline">انصراف</button></div>
+  </form>
+</dialog>
+
+
+<dialog id="dns-customer-dialog" data-dialog-icon="globe" aria-labelledby="dns-customer-title">
+  <form id="dns-customer-form">
+    <div class="modal-head"><h2 id="dns-customer-title">دسترسی مشتری</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+    <div class="modal-body form-grid">
+      <label class="field wide">نام مشتری<input name="label" maxlength="80" required></label>
+      <label class="field wide">IPهای عمومی<textarea name="addresses" rows="3" dir="ltr" required placeholder="هر IPv4 در یک خط"></textarea><small class="muted">تا سه IPv4 عمومی مجاز است.</small></label>
+      <label class="field wide">مدت دسترسی یا تمدید به روز<input name="days" type="number" min="1" max="366" value="30" dir="ltr"><small class="muted">برای ویرایش فقط نام یا نشانی، هنگام ویرایش این فیلد را خالی بگذارید.</small></label>
+      <p class="error wide" id="dns-customer-error" role="alert" hidden></p>
+    </div>
+    <div class="modal-foot"><button type="button" class="btn outline" data-close>انصراف</button><button type="submit" class="btn primary">ذخیرهٔ دسترسی</button></div>
   </form>
 </dialog>
 

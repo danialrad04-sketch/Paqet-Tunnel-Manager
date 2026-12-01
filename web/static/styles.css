@@ -767,3 +767,19 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 #guided-forward-list{display:grid;gap:5px;margin:0;padding:0;list-style:none;overflow-wrap:anywhere;font-size:12px}
 #guided-forward-list li{padding:5px 8px;border:1px solid var(--accent-line);border-radius:var(--radius-sm);background:var(--card)}
 @media (max-width:360px){.guided-facts{grid-template-columns:1fr}}
+
+/* Gaming DNS */
+.dns-banner{display:flex;align-items:center;gap:14px;padding:17px 20px;
+  background:linear-gradient(125deg,var(--card) 35%,var(--accent-soft));border-color:var(--accent-line)}
+.dns-banner .tile-icon{background:var(--accent-soft);color:var(--accent);flex:none}
+.dns-banner .badge{margin-inline-start:auto}
+.dns-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.dns-presets{min-width:0;margin:0;padding:12px;border:1px solid var(--border);border-radius:var(--radius)}
+#dns-presets{display:flex;flex-wrap:wrap;gap:8px}
+#dns-presets label{display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--radius-sm)}
+#dns-presets label:has(input:checked){color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line)}
+#dns-customers li{flex-wrap:wrap}
+.dns-guide{margin:0;padding-inline-start:42px}
+.dns-guide li+li{margin-block-start:5px}
+@media (max-width:980px){.dns-layout{grid-template-columns:1fr}}
+@media (max-width:550px){.dns-banner{padding:12px}.dns-banner .tile-icon{display:none}.dns-guide{padding-inline-start:36px}}
