@@ -6,6 +6,7 @@ import secrets
 
 MAGIC = b"PD1"
 PING, LOOKUP, TLS = b"P", b"D", b"T"
+GAME, GAME_ROUTES = b"G", b"R"
 FAIL, OK = b"\x00", b"\x01"
 ERRORS = (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError)
 
@@ -40,7 +41,7 @@ async def accept(reader, writer, key):
     await writer.drain()
     mode = await reader.readexactly(1)
     tag = await reader.readexactly(32)
-    if mode not in (PING, LOOKUP, TLS) or not hmac.compare_digest(tag, signature(key, b"entry" + nonce + mode)):
+    if mode not in (PING, LOOKUP, TLS, GAME, GAME_ROUTES) or not hmac.compare_digest(tag, signature(key, b"entry" + nonce + mode)):
         raise ValueError("peer rejected")
     return nonce + mode, mode
 

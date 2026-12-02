@@ -1140,8 +1140,8 @@ class Panel(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         manager = self.server.manager
         try:
-            if method == "GET" and path in ("/", "/app.js", "/styles.css"):
-                filename, mime = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+            if method == "GET" and path in ("/", "/app.js", "/styles.css", "/dns-check.py"):
+                filename, mime = {"/dns-check.py": ("dns-check.py", "text/plain"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                                   "/styles.css": ("styles.css", "text/css")}[path]
                 self.send_data(200, (STATIC / filename).read_bytes(), f"{mime}; charset=utf-8")
             elif method == "GET" and path in FONTS:
@@ -1199,7 +1199,10 @@ class Panel(BaseHTTPRequestHandler):
                     result = service.call("test_site", data.get("host"))
                 elif action == "activation-link":
                     result = service.call("activation_link", data.get("id"))
-                elif action in ("save", "toggle", "delete"):
+                elif action in ("policy-preview", "policy-save", "policy-rollback", "backup", "verify", "restore",
+                                "node-key", "node-stop", "node-pair", "evidence"):
+                    result = service.call("operation", data)
+                elif action in ("save", "toggle", "delete", "revoke"):
                     result = service.call("customer", data)
                 else:
                     raise Problem("عملیات DNS معتبر نیست.")

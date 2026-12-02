@@ -24,6 +24,8 @@ import dns.rcode
 import dns.rdatatype
 import dns.rrset
 
+import dns_ops
+import dns_game
 import dns_link
 from dns_cache import ResolverCache
 from dns_catalog import GROUPS, SERVICES, catalog
@@ -203,7 +205,7 @@ class DatagramDNS(asyncio.DatagramProtocol):
             self.service.work -= 1
 
 
-class GamingDNS:
+class GamingDNS(dns_ops.DNSOperations):
     def __init__(self, directory, loop, demo=False, *, dns_port=DNS_PORT, tls_port=TLS_PORT):
         self.file = directory / "gaming-dns.json"
         self.loop, self.demo = loop, demo
@@ -226,12 +228,16 @@ class GamingDNS:
         self.counts = Counter()
         self.tokens = {}
         self.cache = ResolverCache(loop.time)
+        self.game_stats = Counter()
+        self.sync_time, self.sync_error, self.replica_task = 0, "", None
         self.route_health = {}
         self.last_route = {}
         self.local_addresses = set()
         self.recent = deque(maxlen=240)
 
     async def start(self):
+        if self.replica_task is None:
+            self.replica_task = asyncio.create_task(self.replica_loop())
         async with self.lock:
             if self.state["settings"]["enabled"] and not self.listeners:
                 try:
@@ -275,6 +281,11 @@ class GamingDNS:
             listeners.append(udp)
             detail = f"{host}:{self.dns_port} · TCP"
             listeners.append(await asyncio.start_server(self.tcp_dns, host, self.dns_port, backlog=64))
+            for rule in settings.get("game_rules", []):
+                detail = f"{host}:{rule['port']} · UDP"
+                udp, _ = await self.loop.create_datagram_endpoint(
+                    lambda r=rule: dns_game.GameIngress(self, settings, r), local_addr=(host, rule["port"]))
+                listeners.append(udp)
             if settings["services"]:
                 detail = f"{host}:{self.tls_port} · TCP"
                 listeners.append(await asyncio.start_server(self.gateway, host, self.tls_port, backlog=64))
@@ -322,6 +333,33 @@ class GamingDNS:
             raise p.Problem("آدرس IPv4 رابط و IPv4 عمومی سرویس را وارد کنید.") from error
         choice = {"enabled": enabled, "bind": bind, "address": address, "upstream": upstream, "mode": mode,
                   "services": sorted(set(services)), "log_sites": mode != "origin" and data.get("log_sites") is True}
+        secondary = data.get("secondary", self.state["settings"].get("secondary", ""))
+        try:
+            if secondary and mode != "origin":
+                choice["secondary"] = ipv4(secondary, public=True)
+                if choice["secondary"] == address:
+                    raise ValueError()
+        except (TypeError, ValueError) as error:
+            raise p.Problem("IP ورودی دوم باید عمومی و مستقل باشد.") from error
+        raw = data.get("game_rules", self.state["settings"].get("game_rules", []))
+        if not isinstance(raw, list) or len(raw) > 8:
+            raise p.Problem("حداکثر هشت مسیر بازی قابل ثبت است.")
+        rules = []
+        for item in raw:
+            if not isinstance(item, dict) or mode == "direct":
+                raise p.Problem("مسیر UDP به ورودی و گیرندهٔ تونلی نیاز دارد.")
+            host = self.activation_domain(item.get("host"))
+            port = p.number(item.get("port"), 1024, 65535, "پورت UDP بازی")
+            if any(r["port"] == port or r["host"] == host for r in rules):
+                raise p.Problem("پورت و دامنهٔ هر مسیر باید مستقل باشند.")
+            rule = {"host": host, "port": port}
+            if mode == "origin":
+                try:
+                    rule["target"] = "echo" if item.get("target") == "echo" else ipv4(item.get("target"), public=True)
+                except (TypeError, ValueError) as error:
+                    raise p.Problem("گیرنده به IPv4 عمومی مقصد بازی نیاز دارد.") from error
+            rules.append(rule)
+        choice["game_rules"] = rules
         domain = data.get("activation_domain", "") if mode != "origin" else ""
         if domain:
             choice["activation_domain"] = self.activation_domain(domain)
@@ -329,6 +367,8 @@ class GamingDNS:
                 raise p.Problem("برای ثبت خودکار IP ابتدا گواهی دامنه را دریافت کنید.")
         async with self.lock:
             previous = self.state["settings"]
+            if self.state.get("replica") and (mode == "origin" or choice["services"] != previous["services"]):
+                raise p.Problem("نود دوم بسته‌ها را از ورودی اصلی دریافت می‌کند. ابتدا همگام‌سازی را قطع کنید.")
             if mode == "origin":
                 port = p.number(data.get("origin_port") or ORIGIN_PORT, 1024, 65535, "پورت گیرنده")
                 choice.update(origin_port=port, key=previous.get("key") if previous.get("mode") == "origin" else None)
@@ -348,7 +388,8 @@ class GamingDNS:
                     await self.check_entry_settings(choice, previous)
             addresses = await asyncio.to_thread(self.host_addresses) if enabled else []
             layout = lambda config: (config["enabled"], config.get("mode", "direct"), config["bind"],
-                                     bool(config["services"]), config.get("origin_port"), config.get("activation_domain"))
+                                     bool(config["services"]), config.get("origin_port"), config.get("activation_domain"),
+                                     config.get("game_rules", []), config.get("link_port"), config.get("key"), config.get("backup"))
             rebind = layout(previous) != layout(choice) or (enabled and not self.listeners)
             if rebind:
                 self.close_listeners()
@@ -356,7 +397,12 @@ class GamingDNS:
             try:
                 if rebind:
                     self.listeners = await self.bind(choice)
-                self.commit({**self.state, "settings": choice})
+                next_state = {**self.state, "settings": choice}
+                if previous["services"] != choice["services"]:
+                    next_state.update(previous_policy=self.state.get("policy", []), previous_services=previous["services"],
+                                      revision=self.state.get("revision", 0) + 1,
+                                      audit=dns_ops.event(self.state, "packages", str(len(choice["services"]))))
+                self.commit(next_state)
             except (OSError, p.Problem) as error:
                 if rebind:
                     self.close_listeners()
@@ -408,10 +454,20 @@ class GamingDNS:
                 known = old.get(name, {})
                 if (previous.get("enabled") and previous.get("mode") == "entry"
                         and all(route.get(key) == known.get(key) for key in ("key", "link_port", "target_port"))
-                        and set(choice["services"]) <= set(previous["services"])):
+                        and set(choice["services"]) <= set(previous["services"])
+                        and all(rule in previous.get("game_rules", []) for rule in choice.get("game_rules", []))):
                     continue
                 label = "پشتیبان" if name == "backup" else "اصلی"
                 raise p.Problem(f"گیرندهٔ {label} از طریق تونل پاسخ نداد. وضعیت Paqet و فایل اتصال را بررسی کنید.")
+            if choice.get("game_rules") and not self.demo:
+                try:
+                    raw = await asyncio.wait_for(dns_link.request(route["link_port"], route["key"], dns_link.GAME_ROUTES), 3)
+                    registered = json.loads(raw)
+                except dns_link.ERRORS:
+                    registered = []
+                for item in choice["game_rules"]:
+                    if [item["host"], item["port"]] not in registered:
+                        raise p.Problem(f"مسیر UDP {item['host']}:{item['port']} روی گیرنده آماده نیست. ابتدا خارج را تنظیم کنید.")
             if missing := set(choice["services"]) - set(available):
                 labels = "، ".join(SERVICES[name][0] for name in sorted(missing))
                 label = "پشتیبان" if name == "backup" else "اصلی"
@@ -419,6 +475,8 @@ class GamingDNS:
 
     async def customer(self, data):
         async with self.lock:
+            if self.state.get("replica"):
+                raise p.Problem("مدیریت مشترکان روی ورودی اصلی انجام می‌شود.")
             customers = self.state["customers"].copy()
             action, key = data.get("action"), data.get("id")
             current = customers.get(key) if isinstance(key, str) else None
@@ -459,11 +517,13 @@ class GamingDNS:
                 raise p.Problem("مشتری پیدا نشد.")
             elif action == "toggle":
                 customers[key] = {**current, "enabled": not current["enabled"]}
+            elif action == "revoke":
+                customers[key] = {k: v for k, v in current.items() if k not in ("activation_key", "doh_key")}
             elif action == "delete":
                 customers.pop(key)
             else:
                 raise p.Problem("عملیات مشتری معتبر نیست.")
-            self.commit({**self.state, "customers": customers})
+            self.commit({**self.state, "customers": customers, "audit": dns_ops.event(self.state, action, key)})
             if current and (action != "save" or current["addresses"] != customers[key]["addresses"]):
                 for writer, owner in self.clients.items():
                     if owner == key:
@@ -475,16 +535,29 @@ class GamingDNS:
 
     async def view(self):
         now = time.time()
-        rows = [{"id": key, **{name: value for name, value in row.items() if name != "activation_key"},
+        rows = [{"id": key, **{name: value for name, value in row.items() if name not in ("activation_key", "doh_key")},
                  "queries": self.counts[key], "expired": row["expires"] <= now}
                 for key, row in self.state["customers"].items()]
         settings = {name: value for name, value in self.state["settings"].items() if name != "key"}
         if settings.get("backup"):
             settings["backup"] = {key: value for key, value in settings["backup"].items() if key != "key"}
+        alerts = [self.sync_error] if self.sync_error else []
+        if settings["enabled"] and not self.listeners and not self.demo:
+            alerts.append("شنوندهٔ DNS متوقف است.")
+        expiring = sum(1 for row in rows if row["enabled"] and now < row["expires"] <= now + 3 * 86400)
+        if expiring:
+            alerts.append(f"{expiring} اشتراک در سه روز آینده منقضی می‌شود.")
+        if settings.get("activation_domain") and not self.demo and acme.inspect(settings["activation_domain"])["status"] != "ready":
+            alerts.append("گواهی دامنهٔ ثبت مشترک آماده نیست.")
         return {"settings": settings, "online": bool(self.listeners), "demo": self.demo,
                 "services": catalog(), "groups": {key: title for key, (title, _) in GROUPS.items()},
                 "error": self.last_error, "customers": rows, "plans": PLANS,
                 "activation": self.activation_base(), "certificate_job": self.certificate_job,
+                "ops": {"policy": self.state.get("policy", []), "revision": self.state.get("revision", 0),
+                        "rollback": "previous_policy" in self.state, "audit": self.state.get("audit", []),
+                        "acceptance": self.state.get("acceptance", []), "udp": dict(self.game_stats),
+                        "replica": (self.state.get("replica") or {}).get("domain"), "sync": self.sync_time,
+                        "alert": " · ".join(alerts)},
                 "cache": self.cache.view(), "routing": self.routing_view(),
                 "activity": [item for item in reversed(self.recent) if item["time"] >= now - 3600][:50]}
 
@@ -590,10 +663,12 @@ class GamingDNS:
             if not row or not base:
                 raise p.Problem("مشتری یا سرویس ثبت IP در دسترس نیست.")
             token = row.get("activation_key") or secrets.token_hex(32)
-            if not row.get("activation_key"):
-                customers = {**self.state["customers"], key: {**row, "activation_key": token}}
+            if self.state.get("replica"):
+                raise p.Problem("لینک مشترک را از ورودی اصلی بگیرید.")
+            if not row.get("activation_key") or not row.get("doh_key"):
+                customers = {**self.state["customers"], key: {**row, "activation_key": token, "doh_key": row.get("doh_key") or secrets.token_hex(32)}}
                 self.commit({**self.state, "customers": customers})
-        return {"url": f"{base}/activate/{token}"}
+        return {"url": f"{base}/activate/{token}", "doh": f"{base}/dns-query/{self.state['customers'][key]['doh_key']}"}
 
     async def enroll(self, token, address, apply):
         async with self.lock:
@@ -603,6 +678,8 @@ class GamingDNS:
             now = time.time()
             if not self.activation_base() or not row or not row["enabled"] or row["expires"] <= now:
                 raise p.Problem("اشتراک فعال نیست یا لینک ثبت IP معتبر نیست.")
+            if apply and self.state.get("replica"):
+                raise p.Problem("ثبت IP از لینک ورودی اصلی انجام می‌شود.")
             if apply:
                 try:
                     address = ipv4(address, public=True)
@@ -618,8 +695,10 @@ class GamingDNS:
                     if count >= 3:
                         raise p.Problem("سقف سه تغییر IP در یک روز تکمیل شده است.")
                     update = {**row, "activation_ip": address, "activation_day": day, "activation_changes": count + 1}
-                    self.commit({**self.state, "customers": {**customers, key: update}})
-            return {"address": self.state["settings"]["address"], "days": int((row["expires"] - now + 86399) // 86400)}
+                    self.commit({**self.state, "customers": {**customers, key: update}, "audit": dns_ops.event(self.state, "enroll", key)})
+            return {"address": self.state["settings"]["address"], "secondary": self.state["settings"].get("secondary", ""),
+                    "registered": self.index.get(address) == key, "expires": row["expires"], "plan": PLANS[row.get("plan", "custom")][0],
+                    "days": int((row["expires"] - now + 86399) // 86400)}
 
     def record(self, key, host, route, ok, start):
         if self.state["settings"].get("log_sites") and HOSTNAME.fullmatch(host):
@@ -633,11 +712,12 @@ class GamingDNS:
         return {"format": "paqet-gaming-dns-v1", "port": settings["origin_port"], "key": settings["key"],
                 "services": settings["services"]}
 
-    def authorize(self, address, *, rate=True):
+    def authorize(self, address, *, rate=True, credential=None):
         settings = self.state["settings"]
         if not settings["enabled"] or settings.get("mode") == "origin":
             return None
-        key = self.index.get(address)
+        key = self.index.get(address) if credential is None else next((k for k, row in self.state["customers"].items()
+                   if secrets.compare_digest(row.get("doh_key", ""), credential)), None)
         customer = self.state["customers"].get(key)
         if not customer or not customer["enabled"] or customer["expires"] <= time.time():
             return None
@@ -788,7 +868,7 @@ class GamingDNS:
             name = query.question[0].name.to_text(omit_final_dot=True).lower()
             record_type = query.question[0].rdtype
             settings = self.state["settings"]
-            if record_type in REDIRECT_TYPES and approved_host(name, settings["services"]):
+            if record_type in REDIRECT_TYPES and (self.allow(name, settings) or any(r["host"] == name for r in settings.get("game_rules", []))):
                 reply = redirected(query, settings["address"])
                 route = "rewrite"
             else:
@@ -937,7 +1017,7 @@ class GamingDNS:
     async def test_site(self, value):
         host = self.activation_domain(value)
         settings = self.state["settings"]
-        if not settings["enabled"] or not approved_host(host, settings["services"]):
+        if not settings["enabled"] or not self.allow(host, settings):
             raise p.Problem("این دامنه در بسته‌های فعال نیست. دامنه را بدون https یا مسیر وارد کنید.")
         route = "tunnel" if settings.get("mode") == "entry" else "direct"
         if self.demo:
@@ -985,6 +1065,11 @@ class GamingDNS:
             response_context = b"reply" + context
             if operation == dns_link.PING:
                 await dns_link.send_frame(writer, key, response_context, json.dumps(settings["services"]).encode())
+            elif operation == dns_link.GAME_ROUTES:
+                routes = [[item["host"], item["port"]] for item in settings.get("game_rules", [])]
+                await dns_link.send_frame(writer, key, response_context, json.dumps(routes).encode())
+            elif operation == dns_link.GAME:
+                await dns_game.origin(reader, writer, key, context, settings.get("game_rules", []))
             elif operation == dns_link.LOOKUP:
                 packet = await asyncio.wait_for(dns_link.read_frame(reader, key, b"query" + context, MAX_PACKET), 3)
                 query = parse_query(packet)
@@ -996,7 +1081,7 @@ class GamingDNS:
                 buffered.feed_data(packet)
                 buffered.feed_eof()
                 name, hello = await read_hello(buffered)
-                if len(hello) != len(packet) or not approved_host(name, settings["services"]):
+                if len(hello) != len(packet) or not self.allow(name, settings):
                     await dns_link.send_frame(writer, key, response_context, dns_link.FAIL)
                     return
                 stream = await self.dial_destination(name, settings)
@@ -1031,7 +1116,7 @@ class GamingDNS:
             self.clients[writer] = profile
             host, hello = await asyncio.wait_for(read_hello(reader), 4)
             settings = self.state["settings"]
-            if not approved_host(host, settings["services"]):
+            if not self.allow(host, settings):
                 return
             route = "tls-tunnel" if settings.get("mode") == "entry" else "tls-direct"
             upstream, remote, _ = await self.open_web_stream(host, hello, settings)

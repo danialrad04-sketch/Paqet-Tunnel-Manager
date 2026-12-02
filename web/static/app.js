@@ -2357,6 +2357,8 @@ function renderGamingDNS(data, updateSettings = false) {
   $("#dns-count").textContent = digits.format(count) + " اشتراک فعال";
   if (updateSettings) {
     for (const key of ["bind", "address", "upstream", "activation_domain", "link_port"]) dnsSettings.elements[key].value = settings[key] ?? "";
+    dnsSettings.elements.secondary.value = settings.secondary || "";
+    dnsSettings.elements.game_rules.value = (settings.game_rules || []).map(r => [r.host, r.port, r.target].filter(Boolean).join(" ")).join("\n");
     dnsSettings.elements.mode.value = settings.mode || "direct";
     dnsSettings.elements.origin_port.value = settings.origin_port || 24553;
     dnsSettings.elements.log_sites.checked = Boolean(settings.log_sites);
@@ -2388,6 +2390,7 @@ function renderGamingDNS(data, updateSettings = false) {
   }
   renderDNSMode();
   renderDNSPerformance(data);
+  renderDNSOps(data, updateSettings);
   const activationHealth = $("#dns-activation-health");
   activationHealth.hidden = !data.activation;
   if (data.activation) activationHealth.href = data.activation + "/healthz";
@@ -2419,6 +2422,9 @@ function renderGamingDNS(data, updateSettings = false) {
     line.append(stats);
     listButton(line, "ویرایش یا تمدید", async () => openDNSCustomer(row));
     listButton(line, row.enabled ? "تعلیق" : "فعال‌سازی", async () => changeDNSCustomer("toggle", row));
+    if (data.activation) listButton(line, "ابطال لینک ثبت و DoH", async () => {
+      if (await confirmAction("لینک‌های تحویل‌شده به این مشتری باطل شوند؟", {ok:"ابطال", danger:true})) await changeDNSCustomer("revoke", row);
+    });
     if (settings.address) listButton(line, "دانلود راهنمای اتصال", async () => downloadDNSGuide(row));
     listButton(line, "حذف", async () => {
       if (await confirmAction("دسترسی این مشتری حذف شود؟", {ok:"حذف", danger:true})) await changeDNSCustomer("delete", row);
@@ -2544,7 +2550,11 @@ dnsSettings.onsubmit = async event => {
   try {
     const report = await api("gaming-dns", {action:"settings", bind:fields.get("bind").trim(), mode:fields.get("mode"),
       address:fields.get("address").trim(), upstream:fields.get("upstream"),
-      services:fields.getAll("services"), enabled:fields.has("enabled"), origin_port:fields.get("origin_port"),
+      secondary:fields.get("secondary").trim(), game_rules:fields.get("game_rules").trim().split(/\n/).filter(Boolean).map(line => {
+        const [host, port, target, ...extra] = line.trim().split(/\s+/);
+        if (extra.length) throw Error("هر مسیر UDP باید در یک سطر جدا باشد.");
+        return {host, port, target};
+      }), services:fields.getAll("services"), enabled:fields.has("enabled"), origin_port:fields.get("origin_port"),
       link_port:fields.get("link_port"), tunnel:fields.get("tunnel"), profile:dnsPeer, backup,
       activation_domain:fields.get("activation_domain").trim(), log_sites:fields.has("log_sites")});
     renderGamingDNS(report, true);
@@ -2611,9 +2621,9 @@ async function changeDNSCustomer(action, customer) {
 }
 
 async function downloadDNSGuide(customer) {
-  let link;
+  let link, doh;
   try {
-    if (dnsReport.activation) link = (await api("gaming-dns", {action:"activation-link", id:customer.id})).url;
+    if (dnsReport.activation) ({url:link, doh} = await api("gaming-dns", {action:"activation-link", id:customer.id}));
   } catch (error) { showError("#dns-error", error.message); return; }
   const remaining = Math.max(0, Math.ceil((customer.expires - Date.now() / 1000) / 3600));
   const expiry = new Intl.DateTimeFormat("fa-IR", {timeZone:"Asia/Tehran", dateStyle:"short", timeStyle:"medium"});
@@ -2621,10 +2631,11 @@ async function downloadDNSGuide(customer) {
     "راهنمای DNS گیمینگ",
     "اشتراک " + customer.label,
     "DNS اصلی " + dnsReport.settings.address,
+    ...(dnsReport.settings.secondary ? ["DNS دوم " + dnsReport.settings.secondary] : []),
     "اعتبار تا " + expiry.format(new Date(customer.expires * 1000)) + " به وقت تهران",
     "زمان باقی‌مانده " + digits.format(Math.floor(remaining / 24)) + " روز و " + digits.format(remaining % 24) + " ساعت",
     ...(link ? ["لینک ثبت IP " + link, "گوشی و دستگاه بازی را به یک اینترنت مشترک وصل کنید. لینک ثبت IP را در گوشی باز کنید."] : []),
-    ...(dnsReport.activation ? ["DNS رمزنگاری‌شده برای مرورگر و برنامه‌های سازگار با DoH " + dnsReport.activation + "/dns-query"] : []),
+    ...(doh ? ["DoH اختصاصی مشترک " + doh, "برای دروازهٔ بازی و HTTPS همچنان IP اتصال را ثبت کنید."] : []),
     "",
     "در تنظیمات شبکهٔ کنسول، رایانه یا روتر، DNS دستی را انتخاب کنید و نشانی بالا را وارد کنید.",
     "اگر اینترنت یا IPv4 عمومی شما تغییر کرد، نشانی تازه را برای مدیر سرویس بفرستید.",
@@ -2636,3 +2647,73 @@ async function downloadDNSGuide(customer) {
   download.click();
   setTimeout(() => URL.revokeObjectURL(download.href), 1000);
 }
+
+const dnsOpLabels = {packages:"تغییر بسته‌های فعال", save:"ثبت یا تمدید", toggle:"تغییر وضعیت", delete:"حذف مشترک", revoke:"ابطال لینک",
+  "policy-save":"انتشار قواعد", "policy-rollback":"بازگردانی قواعد", "node-key":"صدور کلید نود",
+  "node-pair":"اتصال نود", "node-stop":"توقف همگام‌سازی", sync:"همگام‌سازی", restore:"بازیابی اطلاعات", enroll:"ثبت IP"};
+function renderDNSOps(data, reset) {
+  const ops = data.ops;
+  if (!ops) return;
+  const since = ops.sync ? new Date(ops.sync * 1000).toLocaleTimeString("fa-IR") : "در انتظار دریافت";
+  $("#dns-ops-status").textContent = [ops.alert, "نسخهٔ قواعد " + digits.format(ops.revision),
+    ops.replica && (ops.replica + " · آخرین همگام‌سازی " + since),
+    "نشست‌های UDP " + digits.format(ops.udp.sessions || 0),
+    "ارسال / دریافت (بایت) " + (ops.udp.sent_bytes || 0) + " / " + (ops.udp.received_bytes || 0),
+    ops.udp.failed && ("اتصال ناموفق UDP " + ops.udp.failed),
+    ops.udp.queue_drops && ("دیتاگرام حذف‌شده در صف " + ops.udp.queue_drops)].filter(Boolean).join(" · ");
+  if (reset) {
+    $("#ops-rules").value = ops.policy.map(row => row.join(" ")).join("\n");
+    $("#ops-rules").dataset.revision = ops.revision;
+    $("#ops-package").replaceChildren(...data.services.map(row => new Option(row.label, row.id)));
+    $("#ops-packages").textContent = "شناسهٔ بسته‌ها · " + data.services.map(row => row.id).join("، ");
+  }
+  $('[data-op="policy-rollback"]').disabled = !ops.rollback;
+  const evidence = $("#ops-evidence"), audit = $("#ops-audit");
+  evidence.replaceChildren();
+  audit.replaceChildren();
+  const stages = {login:"ورود", shop:"فروشگاه", download:"دانلود", match:"مسابقه", voice:"صدا"};
+  for (const item of [...ops.acceptance].reverse()) {
+    listEntry(evidence, [item.service, stages[item.stage], item.ok ? "موفق" : "ناموفق"].join(" · "),
+      [item.device, item.network, new Date(item.time * 1000).toLocaleString("fa-IR")].join(" · "));
+  }
+  for (const item of [...ops.audit].reverse()) listEntry(audit, dnsOpLabels[item.action] || item.action,
+    new Date(item.time * 1000).toLocaleString("fa-IR") + " · " + item.detail);
+  if (!audit.children.length) listEntry(audit, "هنوز رویدادی ثبت نشده است.");
+  if (!evidence.children.length) listEntry(evidence, "هنوز نتیجهٔ آزمون دستگاه ثبت نشده است.");
+}
+
+$("#dns-ops").addEventListener("click", async event => {
+  const button = event.target.closest("[data-op]");
+  if (!button) return;
+  const action = button.dataset.op, payload = {action};
+  const confirmations = {"node-pair":"مشترکان و قواعد این ورودی با نسخهٔ اصلی جایگزین شوند؟",
+    restore:"مشترکان و قواعد فعلی با نسخهٔ فایل جایگزین شوند؟", "node-key":"کلید اتصال قبلی باطل و کلید تازه صادر شود؟",
+    "node-stop":"این نود مستقل شود و دریافت تغییرات مشترکان متوقف شود؟", "policy-rollback":"نسخهٔ قبلی قواعد فعال شود؟"};
+  if (confirmations[action] && !await confirmAction(confirmations[action], {ok:"تأیید"})) return;
+  const result = $("#ops-result");
+  result.hidden = false;
+  result.textContent = "در حال انجام…";
+  button.disabled = true;
+  try {
+    if (action.startsWith("policy-")) Object.assign(payload, {rules:$("#ops-rules").value, revision:Number($("#ops-rules").dataset.revision)});
+    if (action === "evidence") Object.assign(payload, {service:$("#ops-package").value, stage:$("#ops-stage").value,
+      ok:$("#ops-ok").value === "yes", device:$("#ops-device").value, network:$("#ops-network").value});
+    if (["backup", "verify", "restore"].includes(action)) payload.password = $("#ops-password").value;
+    if (["verify", "restore", "node-pair"].includes(action)) {
+      const file = $(action === "node-pair" ? "#ops-peer" : "#ops-box").files[0];
+      if (!file || file.size > 500000) throw Error("یک فایل JSON معتبر را انتخاب کنید.");
+      const box = JSON.parse(await file.text());
+      if (action === "node-pair") Object.assign(payload, {domain:box.domain, token:box.token});
+      else payload.box = box;
+    }
+    const response = await api("gaming-dns", payload);
+    result.textContent = "انجام شد.";
+    if (action === "backup" || action === "node-key") downloadJson("gaming-dns-" + action + ".json", response);
+    else if (action === "verify") result.textContent = "آزمون بازیابی موفق · " + response.customers + " مشترک · " + response.rules + " قاعده";
+    else if (action === "policy-preview") result.textContent = ["افزوده", ...response.added.map(r => r.join(" ")),
+      "حذف", ...response.removed.map(r => r.join(" "))].join(" · ");
+    else renderGamingDNS(response, true);
+    if (payload.password) $("#ops-password").value = "";
+  } catch (error) { result.textContent = error.message; }
+  finally { button.disabled = action === "policy-rollback" && !dnsReport.ops.rollback; }
+});

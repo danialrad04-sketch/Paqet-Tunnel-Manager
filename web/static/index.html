@@ -230,6 +230,8 @@
             <form id="dns-settings" class="card-body form-grid">
               <label class="field wide">روش راه‌اندازی<select name="mode"><option value="direct">مستقیم روی همین میزبان</option><option value="origin">گیرندهٔ تونلی در خارج</option><option value="entry">ورودی ایران از طریق Paqet</option></select></label>
               <label class="field dns-client-only">IPv4 رابط میزبان<input name="bind" list="dns-addresses" dir="ltr" placeholder="IPv4 محلی"><small class="muted">نشانی رابطی که سرویس روی آن گوش می‌دهد.</small></label>
+              <label class="field dns-client-only">IPv4 ورودی دوم (اختیاری)<input name="secondary" dir="ltr" placeholder="Secondary DNS"></label>
+              <details class="advanced wide"><summary>مسیر اختیاری UDP بازی و صدا</summary><div class="form-grid"><label class="field wide">دامنه، پورت و IP مقصد<textarea name="game_rules" dir="ltr" rows="3" placeholder="voice.example.com 30000 1.2.3.4"></textarea></label><p class="muted wide">روی گیرندهٔ خارج هر سه مقدار و روی ورودی ایران فقط دامنه و همان پورت را بنویسید. پورت UDP را روی ایران باز کنید. هر پورت یک مقصد ثابت دارد. برای سنجش RTT و افت بسته می‌توانید روی گیرنده به جای IP مقصد کلمهٔ echo بنویسید. برای بازی‌هایی مناسب است که سرور بازی یا صدایشان دامنه و پورت مشخص دارد.</p></div></details>
               <datalist id="dns-addresses"></datalist>
               <label class="field dns-client-only">IPv4 عمومی سرویس<input name="address" dir="ltr" placeholder="IPv4 مشتریان"><small class="muted">نشانی قابل دسترسی از دستگاه مشتری.</small></label>
               <label class="field wide" id="dns-origin-port" hidden>پورت خصوصی گیرنده<input name="origin_port" type="number" min="1024" max="65535" value="24553" dir="ltr"></label>
@@ -292,6 +294,36 @@
             </article>
           </div>
         </div>
+        <article class="card">
+          <div class="card-head"><div><h2>کنترل کیفیت و عملیات DNS</h2><p id="dns-ops-status" role="status" class="muted"></p></div></div>
+          <div class="card-body form-grid" id="dns-ops">
+            <details class="advanced wide"><summary>قواعد دامنه و تاریخچهٔ انتشار</summary><div class="form-grid">
+              <p class="muted wide">هر سطر شامل شناسهٔ بسته، مسیر، نوع تطبیق و دامنه است. route از دروازه عبور می‌کند و direct پاسخ عادی می‌دهد. قاعدهٔ دقیق‌تر اولویت دارد. در حالت تونلی قواعد HTTPS را روی گیرندهٔ خارج هم اعمال کنید.</p>
+              <label class="field wide">قواعد دامنه<textarea id="ops-rules" dir="ltr" rows="5" placeholder="steam route exact login.example.com&#10;steam direct suffix cdn.example.com"></textarea></label>
+              <p id="ops-packages" class="muted wide"></p><div class="inventory-actions wide"><button class="btn outline" data-op="policy-preview">پیش‌نمایش تغییرات</button><button class="btn primary" data-op="policy-save">انتشار قواعد</button><button class="btn ghost" data-op="policy-rollback">بازگردانی نسخهٔ قبل</button></div>
+            </div></details>
+            <details class="advanced wide"><summary>آزمون از شبکهٔ مشترک و تأیید بازی</summary><div class="form-grid">
+              <p class="muted wide">ابزار را روی رایانهٔ متصل به اینترنت مشتری اجرا کنید. ابتدا python -m pip install dnspython و سپس دستور زیر را با IP ورودی‌ها اجرا کنید. برای تمرین قطعی، ورودی اصلی را فقط در شبکهٔ آزمایش قطع و آزمون را تکرار کنید.</p>
+              <code class="wide" dir="ltr">python dns-check.py store.steampowered.com PRIMARY_IP SECONDARY_IP</code>
+              <a class="btn outline" href="/dns-check.py" download>دریافت ابزار آزمون</a>
+              <p class="muted wide">برای اندازه‌گیری دانلود از ‎--download-path و مسیر فایل همان دامنه استفاده کنید. ‎--echo-port فقط برای مسیر UDP متصل به سرویس echo تحت مدیریت شماست.</p>
+              <label class="field">سرویس<select id="ops-package"></select></label><label class="field">مرحله<select id="ops-stage"><option value="login">ورود</option><option value="shop">فروشگاه</option><option value="download">دانلود</option><option value="match">مسابقه</option><option value="voice">صدا</option></select></label>
+              <label class="field">دستگاه<input id="ops-device" maxlength="60" placeholder="PS5"></label><label class="field">شبکه<input id="ops-network" maxlength="60" placeholder="همراه اول"></label>
+              <label class="field">نتیجهٔ مشاهده‌شده<select id="ops-ok"><option value="yes">موفق</option><option value="no">ناموفق</option></select></label><button class="btn outline" data-op="evidence">ثبت آزمون دستی</button>
+              <ul class="admin-list wide" id="ops-evidence"></ul>
+            </div></details>
+            <details class="advanced wide dns-client-only"><summary>ورودی دوم، نسخهٔ پشتیبان و بازیابی</summary><div class="form-grid">
+              <p class="muted wide">روی ورودی اصلی فایل اتصال بسازید. روی ورودی دوم، شنونده و مسیر خارج را تنظیم و همان بسته‌ها را فعال کنید. فایل را وارد کنید تا مشترکان و قواعد هر ۳۰ ثانیه از طریق HTTPS همگام شوند. صدور فایل جدید کلید قبلی را باطل می‌کند.</p>
+              <button class="btn outline" data-op="node-key">صدور فایل اتصال ورودی دوم</button><label class="field">فایل اتصال<input id="ops-peer" type="file" accept=".json"></label>
+              <button class="btn outline" data-op="node-pair">اتصال و دریافت نسخهٔ اصلی</button><button class="btn ghost" data-op="node-stop">قطع همگام‌سازی</button>
+              <p class="muted wide">پشتیبان رمزگذاری‌شده شامل مشترکان، کلیدهای دسترسی آن‌ها، قواعد دامنه و نتایج آزمون است. گذرواژه را جدا نگه دارید.</p>
+              <label class="field">گذرواژهٔ پشتیبان<input id="ops-password" type="password" maxlength="256" autocomplete="off"></label><label class="field">فایل بازیابی<input id="ops-box" type="file" accept=".json"></label>
+              <div class="inventory-actions wide"><button class="btn outline" data-op="backup">دریافت پشتیبان</button><button class="btn outline" data-op="verify">آزمون بازیابی</button><button class="btn ghost" data-op="restore">بازیابی اطلاعات</button></div>
+            </div></details>
+            <details class="advanced wide"><summary>رویدادهای مدیریت و هشدارها</summary><ul class="admin-list" id="ops-audit"></ul></details>
+            <p class="route-result wide" id="ops-result" role="status" hidden></p>
+          </div>
+        </article>
         <article class="card" id="dns-activity-card" hidden>
           <div class="card-head"><div><h2>فعالیت اخیر</h2><p class="muted">دامنه، مشتری، مسیر، نتیجه و زمان پاسخ در یک ساعت اخیر</p></div><button id="dns-activity-refresh" class="btn outline sm" type="button">تازه‌سازی</button></div>
           <div class="card-body"><ul id="dns-activity" class="admin-list"></ul></div>
@@ -301,7 +333,7 @@
           <ol class="card-body dns-guide">
             <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
             <li>از کارت مشتری، راهنمای اتصال را بردارید. IPv4 سرویس را به‌عنوان DNS دستی در دستگاه یا روتر تنظیم کنید.</li>
-            <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. ترافیک UDP خود بازی مستقیم می‌ماند.</li>
+            <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. دامنه و پورت بازی‌هایی که مسیر UDP اختصاصی دارند را جداگانه آزمایش کنید.</li>
           </ol>
         </article>
       </section>
