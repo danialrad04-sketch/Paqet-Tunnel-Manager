@@ -844,3 +844,45 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 .dns-guide{margin:0;padding-inline-start:42px}
 .dns-guide li+li{margin-block-start:5px}
 @media (max-width:550px){.dns-banner{padding:12px}.dns-banner .tile-icon{display:none}.dns-guide{padding-inline-start:36px}}
+
+/* Workspaces share the same layered surfaces and active accents. */
+.sidebar .nav-label{letter-spacing:.015em}
+.topbar{background:color-mix(in srgb,var(--bg-elev) 94%,var(--accent-soft))}
+.card{box-shadow:0 1px 2px color-mix(in srgb,var(--fg) 4%,transparent)}
+:is(.workspace-tabs,.dns-workspace-nav) .btn{transition:background .22s var(--ease),color .22s var(--ease),border-color .22s var(--ease)}
+:is(.workspace-tabs,.dns-workspace-nav) .btn[aria-current="page"]{box-shadow:inset 0 -2px 0 var(--accent)}
+.vpn-flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;overflow:hidden;background:var(--border)}
+.vpn-flow>div{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:center;align-items:center;gap:3px 12px;min-width:0;padding:16px;background:linear-gradient(140deg,var(--accent-soft),var(--card) 76%)}
+.vpn-flow .tile-icon{grid-row:span 2;color:var(--accent);border:1px solid var(--accent-line);background:var(--accent-soft)}
+.vpn-flow small{color:var(--muted);grid-column:2}
+.vpn-protocols{min-width:0;margin:0;padding:10px 14px;border:1px solid var(--border);border-radius:var(--radius);display:flex;flex-wrap:wrap;gap:12px}
+.vpn-protocols legend{padding-inline:6px;color:var(--muted);font-size:13px}
+.vpn-protocols label{flex:1 1 155px;border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px}
+.vpn-protocols label:has(input:checked){border-color:var(--accent-line);background:var(--accent-soft)}
+#vpn-client-list li,#vpn-status-list li{flex-wrap:wrap}
+@media (max-width:640px){
+  .vpn-flow>div{grid-template-columns:1fr;justify-items:center;text-align:center;padding:11px 6px}
+  .vpn-flow .tile-icon,.vpn-flow small{grid-column:1;grid-row:auto}
+  .vpn-flow strong{font-size:12px}
+  .vpn-flow small{font-size:11px}
+}
+@media (prefers-reduced-motion:reduce){
+  :is(.workspace-tabs,.dns-workspace-nav) .btn{transition:none}
+}
+.workspace .page-head{align-items:flex-end}
+.workspace .page-head h1{letter-spacing:-.02em}
+.sidebar nav button.selected{background:linear-gradient(100deg,var(--card),var(--accent-soft));color:var(--fg)}
+.workspace-view,.dns-view{row-gap:16px}
+.workspace .card-head h2{color:var(--fg);font-weight:680}
+.workspace .metric-head .metric-icon,.vpn-flow .tile-icon{transition:transform .24s var(--ease)}
+.workspace .metric:hover .metric-icon,.vpn-flow>div:hover .tile-icon{transform:translateY(-2px)}
+@media (prefers-reduced-motion:reduce){
+  .workspace .metric-head .metric-icon,.vpn-flow .tile-icon{transition:none}
+  .workspace .metric:hover .metric-icon,.vpn-flow>div:hover .tile-icon{transform:none}
+}
+:is(.workspace-tabs,.dns-workspace-nav){position:relative}
+.workspace-tab-trail{position:absolute;height:2px;pointer-events:none;background:var(--accent);border-radius:8px;
+  transform-origin:left center;box-shadow:0 0 7px var(--accent)}
+.vpn-flow>div{position:relative}
+.vpn-flow>div:not(:last-child)::after{content:"";position:absolute;inset-inline-end:-1px;top:50%;
+  width:7px;height:7px;transform:translate(-50%,-50%) rotate(45deg);background:var(--card);border:1px solid var(--accent-line);z-index:1}

@@ -2,6 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const icons = {
+  shield: '<path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Z"/><path d="m9 12 2 2 4-4"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   route: '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/><path d="M7 18h9a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h9"/>',
@@ -132,7 +133,7 @@ function confirmAction(text, {ok = "ادامه", danger = false} = {}) {
 const states = {active:"فعال", inactive:"متوقف", failed:"ناموفق", activating:"در حال شروع",
   deactivating:"در حال توقف", reloading:"در حال بارگذاری", unregistered:"بدون سرویس"};
 const roles = {server:"سرور", client:"کلاینت"};
-const pages = {overview:"نمای کلی", tunnels:"تونل‌ها", relays:"مسیرها و پایش", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
+const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", relays:"مسیرها و پایش", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
 const digits = new Intl.NumberFormat("fa-IR");
 let tunnels = [];
 let selected;
@@ -524,6 +525,7 @@ function selectPage(page, {history = true, focus = false} = {}) {
   for (const name of Object.keys(pages)) document.getElementById(name).hidden = page !== name;
   $("#quick-panel-update").hidden = page === "updates";
   if (page === "gaming-dns") loadGamingDNS();
+  if (page === "game-vpn") loadGameVPN();
   if (page === "relays") loadRelays();
   if (page === "updates") loadUpdates();
   if (page === "host" && !$("#host-network").hidden) loadReport();
@@ -543,12 +545,34 @@ window.addEventListener("hashchange", () => {
   if (!$("#workspace").hidden) selectPage(pageFromLocation(), {history:false});
 });
 
+function animateWorkspaceTabs(nav, previous, current) {
+  if (!previous || !current || previous === current || !current.offsetWidth ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  nav.querySelector(".workspace-tab-trail")?.remove();
+  const bounds = nav.getBoundingClientRect();
+  const before = previous.getBoundingClientRect();
+  const after = current.getBoundingClientRect();
+  const trail = document.createElement("span");
+  trail.className = "workspace-tab-trail";
+  trail.setAttribute("aria-hidden", "true");
+  trail.style.width = after.width + "px";
+  trail.style.left = after.left - bounds.left + "px";
+  trail.style.top = after.bottom - bounds.top - 3 + "px";
+  nav.append(trail);
+  const x = before.left - after.left, y = before.bottom - after.bottom;
+  trail.animate([{transform:`translate(${x}px, ${y}px) scaleX(${before.width / after.width})`, opacity:.55},
+                 {transform:"none", opacity:0}], {duration:280,easing:"cubic-bezier(.22,1,.36,1)"})
+    .finished.then(() => trail.remove(), () => trail.remove());
+}
+
 function selectPanelView(root, name) {
   const nav = root.querySelector(":scope > [data-section-nav]");
+  const previous = nav.querySelector('[aria-current="page"]');
   for (const button of nav.querySelectorAll("[data-section-tab]")) {
     if (button.dataset.sectionTab === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  animateWorkspaceTabs(nav, previous, nav.querySelector('[aria-current="page"]'));
   for (const panel of root.querySelectorAll(":scope > [data-section-view]")) {
     panel.hidden = panel.dataset.sectionView !== name;
   }
@@ -2322,6 +2346,7 @@ let dnsChecking = false;
 function selectDNSTab(tab, {moveFocus = false} = {}) {
   const button = dnsNav.querySelector(`[data-dns-tab="${tab}"]`);
   if (!button || button.hidden) return;
+  const previous = dnsNav.querySelector('[aria-current="page"]');
   dnsTab = tab;
   for (const candidate of dnsNav.querySelectorAll("[data-dns-tab]")) {
     if (candidate === button) candidate.setAttribute("aria-current", "page");
@@ -2330,6 +2355,7 @@ function selectDNSTab(tab, {moveFocus = false} = {}) {
   for (const panel of dnsPage.querySelectorAll("[data-dns-view]")) {
     panel.hidden = panel.dataset.dnsView !== tab;
   }
+  animateWorkspaceTabs(dnsNav, previous, button);
   if (moveFocus) {
     button.focus({preventScroll:true});
     dnsNav.scrollIntoView({block:"start"});
@@ -3005,3 +3031,149 @@ dnsPage.addEventListener("click", async event => {
   } catch (error) { result.textContent = error.message; }
   finally { button.disabled = action === "policy-rollback" && !dnsReport.ops.rollback; }
 });
+
+const vpnGatewayForm = $("#vpn-gateway-form");
+const vpnIngressForm = $("#vpn-ingress-form");
+const vpnClientForm = $("#vpn-client-form");
+const vpnProtocol = {wireguard:"WireGuard", openvpn:"OpenVPN"};
+let vpnData;
+let vpnEntryFile;
+
+function vpnOptions(field, items, placeholder, initial) {
+  const previous = field.value || initial;
+  field.replaceChildren(new Option(placeholder, ""), ...items.map(([id, label]) => new Option(label, id)));
+  if (items.some(([id]) => id === previous)) field.value = previous;
+  else if (items.length === 1) field.value = items[0][0];
+}
+
+function renderGameVPN(data) {
+  vpnData = data;
+  const {gateway, ingress, tunnels, clients} = data;
+  vpnOptions(vpnGatewayForm.elements.tunnel, tunnels.server.map(row => [row.name, row.name + " · " + row.endpoint]), "تونل سرور فعال", gateway.tunnel);
+  vpnOptions(vpnIngressForm.elements.tunnel, tunnels.client.map(row => [row.name, row.name + " · " + row.endpoint]), "تونل کلاینت فعال", ingress.tunnel);
+  const endpoint = vpnIngressForm.elements.address;
+  if (!endpoint.value && ingress.address) endpoint.value = ingress.address;
+  if (gateway.address && !vpnGatewayForm.elements.address.value) vpnGatewayForm.elements.address.value = gateway.address;
+  if (!vpnGatewayForm.dataset.loaded && gateway.protocols?.length) {
+    for (const option of vpnGatewayForm.elements.protocols) option.checked = gateway.protocols.includes(option.value);
+  }
+  vpnGatewayForm.dataset.loaded = "1";
+  for (const [kind, port] of Object.entries(ingress.ports || {})) {
+    if (!vpnIngressForm.elements[kind].dataset.edited) vpnIngressForm.elements[kind].value = port;
+  }
+  $("#vpn-pairing-file").hidden = $("#vpn-stop-gateway").hidden = !gateway.protocols?.length;
+  $("#vpn-ingress-file").hidden = !ingress.address;
+  $("#vpn-disconnect").hidden = !ingress.address;
+  const status = $("#vpn-status-list");
+  status.replaceChildren();
+  listEntry(status, "ورودی Paqet", ingress.address ? ingress.address + " · " + (ingress.active ? "فوروارد ثبت و تونل فعال است" : "فوروارد یا تونل نیاز به بررسی دارد") : "ورودی تنظیم نشده است");
+  for (const kind of Object.keys(vpnProtocol)) {
+    const running = gateway.services[kind];
+    const state = running === undefined ? "راه‌اندازی نشده" : running ? (data.demo ? "فعال در نسخهٔ نمایشی" : "فعال") : "متوقف";
+    listEntry(status, vpnProtocol[kind] + " · " + state, "نشانی آزمون پس از اتصال " + data.test[kind]);
+  }
+
+  vpnOptions(vpnClientForm.elements.protocol, (gateway.protocols || []).map(kind => [kind, vpnProtocol[kind]]),
+    "پروتکل فعال روی گیرنده");
+  fillVPNClientEndpoint();
+  const clientList = $("#vpn-client-list");
+  clientList.replaceChildren();
+  for (const client of clients) {
+    const state = client.protocol === "wireguard" ?
+      (client.handshake ? "آخرین دست‌دهی " + new Date(client.handshake * 1000).toLocaleString("fa-IR") : "در انتظار دست‌دهی") :
+      (client.online ? "متصل" : "قطع");
+    const line = listEntry(clientList, client.label + " · " + vpnProtocol[client.protocol], client.ip + " · " + state);
+    listButton(line, "ابطال", async () => {
+      if (!await confirmAction(client.protocol === "openvpn" ?
+        "پروفایل باطل شود؟ سرویس OpenVPN یک بار راه‌اندازی مجدد می‌شود." : "پروفایل باطل شود؟",
+      {ok:"ابطال", danger:true})) return;
+      await runVPNAction({action:"revoke", id:client.id}, "پروفایل باطل شد.");
+    });
+  }
+  if (!clients.length) listEntry(clientList, "هنوز پروفایلی ساخته نشده است.");
+}
+
+async function loadGameVPN() {
+  const button = $("#vpn-refresh");
+  button.disabled = true;
+  try { renderGameVPN(await api("game-vpn")); }
+  catch (error) { showError("#vpn-result", error.message); }
+  finally { button.disabled = false; }
+}
+$("#vpn-refresh").onclick = loadGameVPN;
+
+function fillVPNClientEndpoint(force = false) {
+  const {protocol, address, port} = vpnClientForm.elements;
+  const entry = vpnEntryFile || vpnData?.ingress;
+  if (entry?.address && (force || !address.value)) address.value = entry.address;
+  if (force || !port.value) port.value = entry?.ports?.[protocol.value] || vpnData?.defaults?.[protocol.value] || "";
+}
+vpnClientForm.elements.protocol.onchange = () => fillVPNClientEndpoint(true);
+for (const kind of Object.keys(vpnProtocol)) {
+  vpnIngressForm.elements[kind].oninput = event => { event.target.dataset.edited = "1"; };
+}
+$("#vpn-client-entry").onchange = async event => {
+  try {
+    const file = await jsonFile(event.target);
+    if (!file || file.format !== "paqet-game-entry-v1") throw Error("فایل نشانی ورودی معتبر نیست.");
+    vpnEntryFile = file;
+    fillVPNClientEndpoint(true);
+    showError("#vpn-result");
+  } catch (error) { showError("#vpn-result", error.message); }
+};
+
+async function runVPNAction(data, message) {
+  showError("#vpn-result", "در حال انجام…");
+  try {
+    const result = await api("game-vpn", data);
+    if (data.action === "client") {
+      const link = document.createElement("a");
+      link.download = result.name;
+      link.href = URL.createObjectURL(new Blob([result.config], {type:"text/plain"}));
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+      $("#vpn-client-editor").open = false;
+      vpnClientForm.elements.label.value = "";
+      await loadGameVPN();
+    } else if (data.action === "pairing-file") downloadJson("paqet-game-gateway.json", result);
+    else renderGameVPN(result);
+    showError("#vpn-result", message);
+    return true;
+  } catch (error) { showError("#vpn-result", error.message); return false; }
+}
+
+for (const [form, action, message] of [
+  [vpnGatewayForm, "gateway", "گیرنده آماده است. فایل جفت‌سازی را برای پنل ایران بگیر."],
+  [vpnIngressForm, "ingress", "فوروارد UDP ثبت شد. فایل نشانی را در پنل خارج برای ساخت پروفایل وارد کن."],
+  [vpnClientForm, "client", "پروفایل ساخته شد. فایل را برای همین دستگاه نگه دار."],
+]) {
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector("[type=submit]");
+    button.disabled = true;
+    try {
+      const fields = new FormData(form);
+      const data = Object.fromEntries(fields);
+      if (action === "gateway") data.protocols = fields.getAll("protocols");
+      if (action === "ingress") data.profile = await jsonFile($("#vpn-pairing-input"));
+      await runVPNAction({...data, action}, message);
+    } catch (error) { showError("#vpn-result", error.message); }
+    finally { button.disabled = false; }
+  };
+}
+$("#vpn-pairing-file").onclick = () => runVPNAction({action:"pairing-file"}, "فایل جفت‌سازی آماده شد.");
+$("#vpn-ingress-file").onclick = () => {
+  const {address, ports} = vpnData.ingress;
+  downloadJson("paqet-game-ingress.json", {format:"paqet-game-entry-v1", address, ports});
+};
+$("#vpn-disconnect").onclick = async () => {
+  if (await confirmAction("فورواردهایی که پنل برای VPN روی این تونل ساخته حذف شوند؟", {ok:"جدا کردن", danger:true})) {
+    await runVPNAction({action:"disconnect"}, "ورودی جدا شد.");
+  }
+};
+
+$("#vpn-stop-gateway").onclick = async () => {
+  if (await confirmAction("سرویس‌های VPN خارج متوقف شوند؟ پروفایل‌ها برای فعال‌سازی بعدی ذخیره می‌مانند.", {ok:"توقف", danger:true})) {
+    await runVPNAction({action:"gateway-stop"}, "گیرنده متوقف شد.");
+  }
+};

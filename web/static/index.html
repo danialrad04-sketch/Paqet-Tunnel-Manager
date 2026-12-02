@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=dns-resilience">
-<script src="/app.js?v=dns-resilience" defer></script>
+<link rel="stylesheet" href="/styles.css?v=gaming-vpn">
+<script src="/app.js?v=gaming-vpn" defer></script>
 </head>
 <body>
 
@@ -40,6 +40,7 @@
     <nav aria-label="بخش‌های پنل">
       <button data-page="overview" class="selected" aria-current="page"><span data-icon="grid"></span>نمای کلی</button>
       <button data-page="tunnels"><span data-icon="route"></span>تونل‌ها<span id="nav-count" class="nav-count" hidden></span></button>
+      <button data-page="game-vpn"><span data-icon="shield"></span>VPN بازی</button>
       <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
       <button data-page="relays"><span data-icon="radar"></span>مسیرها و پایش</button>
     </nav>
@@ -221,6 +222,85 @@
         </div>
       </section>
 
+
+      <section id="game-vpn" class="page vpn-workspace" data-sectioned hidden>
+        <div class="page-head"><div><h1>VPN بازی</h1><p class="muted">WireGuard و OpenVPN روی مسیر UDP تونل Paqet</p></div><button class="btn outline" type="button" id="vpn-refresh"><span data-icon="refresh"></span>تازه‌سازی</button></div>
+        <div class="vpn-flow card" aria-label="مسیر اتصال">
+          <div><span class="tile-icon" data-icon="grid"></span><strong>دستگاه بازی</strong><small>پروفایل شخصی VPN</small></div>
+          <div><span class="tile-icon" data-icon="route"></span><strong>ورودی Paqet</strong><small>فوروارد UDP</small></div>
+          <div><span class="tile-icon" data-icon="shield"></span><strong>گیرندهٔ خارج</strong><small>خروجی IPv4</small></div>
+        </div>
+        <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های VPN بازی">
+          <button type="button" class="btn" data-section-tab="status" aria-current="page" aria-controls="vpn-status">وضعیت</button>
+          <button type="button" class="btn" data-section-tab="gateway" aria-controls="vpn-gateway">گیرندهٔ خارج</button>
+          <button type="button" class="btn" data-section-tab="ingress" aria-controls="vpn-ingress">ورودی ایران</button>
+          <button type="button" class="btn" data-section-tab="clients" aria-controls="vpn-clients">پروفایل‌های بازی</button>
+        </nav>
+        <div class="workspace-view" id="vpn-status" data-section-view="status">
+          <article class="card">
+            <div class="card-head"><div><h2>وضعیت VPN و تونل</h2><p class="muted">شنونده، فوروارد و آخرین اتصال مشتری از همین سرور</p></div></div>
+            <ul id="vpn-status-list" class="admin-list"></ul>
+          </article>
+          <details class="card route-help">
+            <summary>آزمون کیفیت از دستگاه بازی</summary>
+            <ol class="guide-steps">
+              <li>در خارج گیرنده را فعال کن، فایل جفت‌سازی را بگیر و روی ورودی ایران وارد کن. پورت‌های UDP ورودی را در فایروال باز کن.</li>
+              <li>یک پروفایل برای دستگاه بساز و در برنامهٔ WireGuard یا OpenVPN وارد کن. برای کنسول از روتر یا رایانهٔ سازگار به‌عنوان دروازه استفاده کن.</li>
+              <li>بعد از اتصال، نشانی آزمون داخل VPN را از دستگاه پینگ کن. برای انتخاب مسیر، پینگ و پایداری همان مسابقه را با VPN روشن و خاموش روی یک شبکه مقایسه کن.</li>
+            </ol>
+          </details>
+        </div>
+        <div class="workspace-view" id="vpn-gateway" data-section-view="gateway" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>راه‌اندازی گیرنده در خارج</h2><p class="muted">سرویس VPN پشت تونل Paqet به‌صورت خودکار نصب و فعال می‌شود.</p></div></div>
+            <form class="card-body form-grid" id="vpn-gateway-form">
+              <label class="field">تونل سرور Paqet<select name="tunnel" required></select></label>
+              <label class="field">IPv4 عمومی خارج<input name="address" dir="ltr" required placeholder="IPv4 سرور Paqet"></label>
+              <fieldset class="vpn-protocols wide"><legend>پروتکل‌های در دسترس</legend>
+                <label class="route-check"><input name="protocols" type="checkbox" value="wireguard" checked> WireGuard <small class="muted">UDP · 51820</small></label>
+                <label class="route-check"><input name="protocols" type="checkbox" value="openvpn" checked> OpenVPN <small class="muted">UDP · 1194</small></label>
+              </fieldset>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit">راه‌اندازی گیرنده</button><button type="button" class="btn outline" id="vpn-pairing-file" hidden>فایل جفت‌سازی برای ایران</button><button type="button" class="btn ghost" id="vpn-stop-gateway" hidden>توقف گیرنده</button></div>
+            </form>
+          </article>
+        </div>
+        <div class="workspace-view" id="vpn-ingress" data-section-view="ingress" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>اتصال به تونل موجود در ایران</h2><p class="muted">فوروارد UDP روی تونل کلاینت ذخیره می‌شود. در صورت تغییر فوروارد، تونل یک بار راه‌اندازی مجدد می‌شود.</p></div></div>
+            <form class="card-body form-grid" id="vpn-ingress-form">
+              <label class="field wide">فایل جفت‌سازی خارج<input id="vpn-pairing-input" type="file" accept=".json,application/json" required></label>
+              <label class="field">تونل کلاینت Paqet<select name="tunnel" required></select></label>
+              <label class="field">دامنه یا IPv4 عمومی ایران<input name="address" dir="ltr" required placeholder="vpn.example.org"></label>
+              <details class="advanced wide"><summary>پورت‌های عمومی UDP<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid">
+                <label class="field">WireGuard<input name="wireguard" type="number" dir="ltr" min="1024" max="65535" value="51820"></label>
+                <label class="field">OpenVPN<input name="openvpn" type="number" dir="ltr" min="1024" max="65535" value="1194"></label>
+              </div></details>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit">اتصال خودکار به Paqet</button><button class="btn outline" id="vpn-ingress-file" type="button" hidden>فایل نشانی برای ساخت پروفایل</button><button class="btn ghost" id="vpn-disconnect" type="button" hidden>جدا کردن ورودی</button></div>
+            </form>
+          </article>
+        </div>
+        <div class="workspace-view" id="vpn-clients" data-section-view="clients" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>پروفایل‌های بازی</h2><p class="muted">پروفایل هر دستگاه را از پنل گیرنده بساز و همان‌جا دریافت کن.</p></div></div>
+            <div class="card-body">
+              <details id="vpn-client-editor" class="advanced"><summary>ساخت پروفایل دستگاه<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                <form class="form-grid" id="vpn-client-form">
+                  <label class="field wide">فایل نشانی ورودی ایران <small class="muted">اختیاری برای تکمیل خودکار نشانی و پورت</small><input type="file" id="vpn-client-entry" accept=".json,application/json"></label>
+                  <label class="field">نام دستگاه<input name="label" required maxlength="60" placeholder="رایانهٔ بازی"></label>
+                  <label class="field">پروتکل<select name="protocol" required></select></label>
+                  <label class="field">دامنه یا IPv4 ورودی ایران<input name="address" dir="ltr" required></label>
+                  <label class="field">پورت UDP ورودی<input name="port" type="number" dir="ltr" min="1024" max="65535" required></label>
+                  <label class="field wide">مقصدهای بازی برای Split Tunnel<textarea name="routes" dir="ltr" rows="2" placeholder="IPv4 یا CIDR مقصد بازی"></textarea><small class="muted">خالی بگذار تا همهٔ ترافیک IPv4 از VPN عبور کند.</small></label>
+                  <label class="field wide">DNS عمومی<input name="dns" dir="ltr" value="1.1.1.1"></label>
+                  <div class="inventory-actions wide"><button type="submit" class="btn primary">ساخت و دریافت پروفایل</button></div>
+                </form>
+              </details>
+            </div>
+            <ul class="admin-list" id="vpn-client-list"></ul>
+          </article>
+        </div>
+        <p id="vpn-result" class="route-result" role="status" hidden></p>
+      </section>
 
       <section id="gaming-dns" class="page" hidden>
         <div class="page-head">

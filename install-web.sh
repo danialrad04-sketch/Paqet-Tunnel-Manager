@@ -65,7 +65,7 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     { echo 'Missing panel files. Use bootstrap-web.sh for installation from GitHub.' >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 /usr/bin/apt-get update
-/usr/bin/apt-get install -y python3 python3-yaml python3-dnspython python3-cryptography libpcap-dev iptables iproute2 iputils-ping curl ca-certificates certbot git
+/usr/bin/apt-get install -y python3 python3-yaml python3-dnspython python3-cryptography libpcap-dev iptables iproute2 iputils-ping procps wireguard-tools openvpn curl ca-certificates certbot git
 staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 
@@ -133,8 +133,8 @@ if [[ -x $quic_python ]]; then
     fi
     panel_python=$quic_python
 fi
-install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns,dns_link,dns_activation,dns_catalog,dns_cache,dns_game,dns_ops}.py /opt/paqet-panel/
-install -m 0755 "$source_dir"/web/{packet-rules,update-panel}.sh /opt/paqet-panel/
+install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns,dns_link,dns_activation,dns_catalog,dns_cache,dns_game,dns_ops,game_vpn}.py /opt/paqet-panel/
+install -m 0755 "$source_dir"/web/{packet-rules,update-panel,vpn-firewall}.sh /opt/paqet-panel/
 install -m 0644 "$source_dir"/web/static/dns-check.py "$source_dir"/web/static/activation-core.webp "$source_dir"/web/static/*.html "$source_dir"/web/static/*.css "$source_dir"/web/static/*.js /opt/paqet-panel/static/
 install -m 0644 "$source_dir"/web/static/fonts/* /opt/paqet-panel/static/fonts/
 if [[ ! -e /etc/paqet-panel/token ]]; then
@@ -165,6 +165,7 @@ ProtectHome=yes
 WantedBy=multi-user.target
 UNIT
 
+install -m 0644 "$source_dir"/web/paqet-game-{wireguard,openvpn}.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now certbot.timer
 systemctl enable paqetpanel.service

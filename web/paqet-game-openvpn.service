@@ -1,0 +1,17 @@
+[Unit]
+Description=Paqet gaming OpenVPN gateway
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/paqet-panel/game-vpn/openvpn.conf
+
+[Service]
+Type=notify
+UMask=0077
+ExecStartPre=/opt/paqet-panel/vpn-firewall.sh up openvpn
+ExecStart=/usr/sbin/openvpn --config /etc/paqet-panel/game-vpn/openvpn.conf
+ExecStopPost=/opt/paqet-panel/vpn-firewall.sh down openvpn
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

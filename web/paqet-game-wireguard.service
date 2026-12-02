@@ -1,0 +1,17 @@
+[Unit]
+Description=Paqet gaming WireGuard gateway
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/paqet-panel/game-vpn/paqetwg.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStartPre=/opt/paqet-panel/vpn-firewall.sh up wireguard
+ExecStart=/usr/bin/wg-quick up /etc/paqet-panel/game-vpn/paqetwg.conf
+ExecStop=/usr/bin/wg-quick down /etc/paqet-panel/game-vpn/paqetwg.conf
+ExecStopPost=/opt/paqet-panel/vpn-firewall.sh down wireguard
+
+[Install]
+WantedBy=multi-user.target

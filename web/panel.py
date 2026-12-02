@@ -1171,6 +1171,29 @@ class Panel(BaseHTTPRequestHandler):
                 self.answer(202, self.server.updates.view())
             elif method == "GET" and path == "/api/overview":
                 self.answer(200, {**manager.health(), "quic": bool(self.server.relay.quic) or manager.demo})
+            elif method == "GET" and path == "/api/game-vpn":
+                self.answer(200, self.server.game_vpn.view())
+            elif method == "POST" and path == "/api/game-vpn":
+                data = self.payload()
+                gateway = self.server.game_vpn
+                action = data.get("action")
+                if action == "gateway":
+                    result = gateway.gateway(data)
+                elif action == "gateway-stop":
+                    result = gateway.stop_gateway()
+                elif action == "pairing-file":
+                    result = gateway.gateway_file()
+                elif action == "ingress":
+                    result = gateway.ingress(data)
+                elif action == "disconnect":
+                    result = gateway.disconnect()
+                elif action == "client":
+                    result = gateway.issue_client(data)
+                elif action == "revoke":
+                    result = gateway.revoke_client(data.get("id"))
+                else:
+                    raise Problem("عملیات VPN بازی معتبر نیست.")
+                self.answer(200, result)
             elif method == "GET" and path == "/api/gaming-dns":
                 dns_service = self.server.gaming_dns
                 report = dns_service.call("view")
@@ -1358,6 +1381,7 @@ class LocalServer(HTTPServer):
 
 def main():
     sys.modules.setdefault("panel", sys.modules[__name__])
+    from game_vpn import GameVPN
     from gaming_dns import GamingDNS
     from relay import Relay
     from updates import Updates
@@ -1381,6 +1405,7 @@ def main():
         port = server.server_port
         server.manager = Manager(options.demo, port)
         server.relay = Relay(STATE, options.demo, port)
+        server.game_vpn = GameVPN(STATE, server.manager)
         server.gaming_dns = GamingDNS(STATE, server.relay.loop, options.demo)
         asyncio.run_coroutine_threadsafe(server.gaming_dns.start(), server.relay.loop)
         asyncio.run_coroutine_threadsafe(server.gaming_dns.refresh_certificate(), server.relay.loop)
