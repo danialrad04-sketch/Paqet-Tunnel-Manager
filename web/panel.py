@@ -1175,6 +1175,10 @@ class Panel(BaseHTTPRequestHandler):
                     result = service.call("profile")
                 elif action == "certificate":
                     result = service.call("certificate", data.get("domain"))
+                elif action == "activation-check":
+                    result = service.call("activation_check", data.get("domain"), data.get("address"))
+                elif action == "test-site":
+                    result = service.call("test_site", data.get("host"))
                 elif action == "activation-link":
                     result = service.call("activation_link", data.get("id"))
                 elif action in ("save", "toggle", "delete"):

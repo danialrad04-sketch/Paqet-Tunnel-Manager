@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=gaming-dns-pairing">
-<script src="/app.js?v=gaming-dns-pairing" defer></script>
+<link rel="stylesheet" href="/styles.css?v=dns-catalog-diagnostics">
+<script src="/app.js?v=dns-catalog-diagnostics" defer></script>
 </head>
 <body>
 
@@ -230,11 +230,22 @@
                 <small class="muted wide">در حالت خودکار، پنل یک فوروارد TCP محدود به loopback اضافه می‌کند. اضافه کردن قانون جدید، تونل منتخب را یک‌بار راه‌اندازی مجدد می‌کند.</small>
               </div>
               <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
-              <fieldset class="dns-presets wide"><legend>دامنه‌های عبوری از دروازهٔ HTTPS</legend><div id="dns-presets"></div></fieldset>
+              <fieldset class="dns-presets wide">
+                <legend>بسته‌های عبوری از دروازهٔ HTTPS</legend>
+                <div class="dns-catalog-tools">
+                  <div class="dns-catalog-tabs" aria-label="گروه بسته‌ها"><button class="btn outline sm" type="button" data-dns-catalog="games" aria-pressed="true">بازی‌ها</button><button class="btn outline sm" type="button" data-dns-catalog="web" aria-pressed="false">سایت‌ها و سرویس‌ها</button></div>
+                  <small id="dns-selection-count" class="muted"></small>
+                  <label class="field">جست‌وجوی بازی، سرویس یا دامنه<input id="dns-catalog-search" type="search" placeholder="مثلاً Valorant" autocomplete="off"></label>
+                </div>
+                <div id="dns-presets"></div><p class="muted" id="dns-catalog-empty" hidden>بسته‌ای با این جست‌وجو پیدا نشد.</p>
+              </fieldset>
               <details class="advanced wide dns-client-only"><summary>ثبت خودکار IP مشتری و گزارش فعالیت<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid">
-                <label class="field wide">دامنهٔ ثبت IP مشتری<input name="activation_domain" dir="ltr" placeholder="activate.example.com"><small class="muted">رکورد A به همین میزبان، TCP ۸۴۴۷ برای لینک و TCP ۸۰ برای صدور گواهی لازم است.</small></label>
+                <label class="field wide">دامنهٔ ثبت IP مشتری<input name="activation_domain" dir="ltr" placeholder="activate.example.com"><small class="muted">در آروان رکورد A همین زیردامنه را غیرابری کنید تا پنل IP واقعی مشتری را ببیند. TCP ۸۴۴۷ برای لینک و TCP ۸۰ برای صدور گواهی لازم است.</small></label>
                 <button type="button" class="btn outline sm wide" id="dns-certificate">گرفتن یا بررسی گواهی</button>
                 <small class="muted wide" id="dns-certificate-result" role="status" hidden></small>
+                <button type="button" class="btn outline sm wide" id="dns-activation-check">بررسی DNS و شنوندهٔ ثبت IP</button>
+                <p class="route-result wide" id="dns-activation-result" role="status" hidden></p>
+                <a class="btn outline sm wide" id="dns-activation-health" target="_blank" rel="noopener noreferrer" hidden>باز کردن صفحهٔ سلامت از مرورگر</a>
                 <label class="route-check wide"><input name="log_sites" type="checkbox"> ثبت موقت دامنه‌های DNS و اتصال HTTPS</label>
               </div></details>
               <p class="muted wide dns-client-only">برای مشتریان TCP و UDP پورت ۵۳ و برای بسته‌های HTTPS، TCP پورت ۴۴۳ را در فایروال این میزبان مجاز کنید.</p>
@@ -242,13 +253,23 @@
               <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="check"></span>ذخیره و اعمال</button><button type="button" class="btn outline" id="dns-export" hidden>دانلود فایل اتصال ایران</button></div>
             </form>
           </article>
-          <article class="card dns-client-only">
-            <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
-            <div class="card-body">
-              <ul id="dns-customers" class="admin-list"></ul>
-              <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
-            </div>
-          </article>
+          <div class="dns-side dns-client-only">
+            <article class="card">
+              <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
+              <div class="card-body">
+                <ul id="dns-customers" class="admin-list"></ul>
+                <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
+              </div>
+            </article>
+            <article class="card">
+              <div class="card-head"><div><h2>آزمون باز شدن HTTPS</h2><p class="muted">گواهی مقصد و پاسخ وب را از مسیر فعال سرویس بررسی کنید.</p></div></div>
+              <form id="dns-site-form" class="card-body form-grid">
+                <label class="field">دامنه از یک بستهٔ فعال<input name="host" required maxlength="253" dir="ltr" placeholder="store.steampowered.com"></label>
+                <button type="submit" class="btn outline">آزمون HTTPS</button>
+                <p class="route-result wide" id="dns-site-result" role="status" hidden></p>
+              </form>
+            </article>
+          </div>
         </div>
         <article class="card" id="dns-activity-card" hidden>
           <div class="card-head"><div><h2>فعالیت اخیر</h2><p class="muted">دامنه، مشتری، مسیر، نتیجه و زمان پاسخ در یک ساعت اخیر</p></div><button id="dns-activity-refresh" class="btn outline sm" type="button">تازه‌سازی</button></div>

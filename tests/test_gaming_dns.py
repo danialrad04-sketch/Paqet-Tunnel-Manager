@@ -2,12 +2,15 @@
 import asyncio
 import base64
 from pathlib import Path
+import re
+import shutil
 import socket
 import ssl
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_acme import generate_certificate
 from test_relay import free_port, relay
 
 try:
@@ -286,3 +289,112 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(dns.message.from_wire(response).answer[0][0].address, self.settings["address"])
         await service.customer({"action": "toggle", "id": "test"})
         self.assertIn(b"403 Forbidden", await exchange(get))
+
+    async def test_registration_accepts_referrerless_browser_with_signed_form(self):
+        service = self.service
+        service.demo = True
+        service.state["settings"] = {**self.settings, "activation_domain": "activate.example.org"}
+        token = b"f" * 64
+        mutations = []
+
+        async def enroll(candidate, address, apply):
+            self.assertEqual(candidate, token.decode())
+            if apply:
+                mutations.append(address)
+            return {"address": "8.8.4.4", "days": 7}
+
+        service.enroll = enroll
+        listener = await asyncio.start_server(service.activation, "127.0.0.1", 0)
+        self.addCleanup(listener.close)
+
+        async def exchange(message):
+            reader, writer = await asyncio.open_connection("127.0.0.1", listener.sockets[0].getsockname()[1])
+            try:
+                writer.write(message)
+                await writer.drain()
+                return await asyncio.wait_for(reader.read(), 2)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        path = b"/activate/" + token + b" HTTP/1.1\r\n"
+        page = await exchange(b"GET " + path + b"\r\n")
+        self.assertIn(b"Referrer-Policy: no-referrer", page)
+        proof = re.search(rb'name="proof" value="([^"]+)"', page)[1]
+        health = await exchange(b"GET /healthz HTTP/1.1\r\n\r\n")
+        self.assertTrue(health.endswith(b"paqet-dns-ready\r\n"))
+
+        def submission(data, origin=b"null", site=b"same-origin"):
+            return (b"POST " + path + b"Origin: " + origin + b"\r\nSec-Fetch-Site: " + site
+                    + b"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
+                    + str(len(data)).encode() + b"\r\n\r\n" + data)
+
+        self.assertIn(b"403 Forbidden", await exchange(submission(b"proof=wrong")))
+        self.assertIn(b"403 Forbidden", await exchange(submission(b"proof=" + proof, site=b"cross-site")))
+        self.assertIn(b"200 OK", await exchange(submission(b"proof=" + proof)))
+        self.assertEqual(mutations, ["127.0.0.1"])
+
+    async def test_catalog_matches_child_domains_and_completes_split_cname(self):
+        self.assertTrue(gaming.approved_host("cdn.login.playvalorant.com", ["riot"]))
+        self.assertFalse(gaming.approved_host("playvalorant.com.example.org", ["riot"]))
+        self.assertFalse(gaming.approved_host("login.playvalorant.com", ["github"]))
+        seen = []
+
+        async def resolver(query, provider):
+            name = str(query.question[0].name)
+            seen.append(name)
+            result = dns.message.make_response(query)
+            if name == "login.playvalorant.com.":
+                result.answer.append(dns.rrset.from_text(name, 60, "IN", "CNAME", "edge.example.org."))
+            else:
+                result.answer.append(dns.rrset.from_text(name, 60, "IN", "A", "9.9.9.9", "10.1.1.1"))
+            return result
+
+        self.service.resolver = resolver
+        self.assertEqual(await self.service.remote_ips("login.playvalorant.com", self.settings), ["9.9.9.9"])
+        self.assertEqual(seen, ["login.playvalorant.com.", "edge.example.org."])
+
+    @unittest.skipUnless(shutil.which("openssl"), "openssl is required")
+    async def test_web_probe_distinguishes_http_denial_and_wrong_certificate(self):
+        self.addCleanup(self.loop.set_debug, self.loop.get_debug())
+        self.loop.set_debug(False)  # The intentionally rejected TLS handshake should not emit a debug traceback.
+        host = "id.playstation.com"
+        service = self.service
+        service.state["settings"] = self.settings
+        cert, key = generate_certificate(service.file.parent, "probe", host)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+
+        async def web(reader, writer):
+            try:
+                await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+            except (OSError, asyncio.IncompleteReadError):
+                pass
+            finally:
+                writer.close()
+
+        listener = await asyncio.start_server(web, "127.0.0.1", 0, ssl=context)
+        self.addCleanup(listener.close)
+
+        async def connect(hostname, settings):
+            return await asyncio.open_connection("127.0.0.1", listener.sockets[0].getsockname()[1])
+
+        service.dial_destination = connect
+        service.ssl = ssl.create_default_context(cafile=str(cert))
+        report = await service.test_site(host)
+        self.assertEqual((report["stage"], report["status"]), ("http", 403))
+        report = await service.test_site("another.playstation.com")
+        self.assertEqual((report["stage"], report["status"]), ("certificate", None))
+
+        peer_key = "a4" * 32
+        service.state["settings"] = {**self.settings, "mode": "origin", "key": peer_key}
+        origin = await asyncio.start_server(service.origin, "127.0.0.1", 0)
+        self.addCleanup(origin.close)
+        local = gaming.GamingDNS(service.file.parent, self.loop)
+        local.state["settings"] = {**self.settings, "mode": "entry", "key": peer_key,
+                                   "link_port": origin.sockets[0].getsockname()[1]}
+        local.ssl = service.ssl
+        report = await local.test_site(host)
+        self.assertEqual((report["route"], report["stage"], report["status"]), ("tunnel", "http", 403))

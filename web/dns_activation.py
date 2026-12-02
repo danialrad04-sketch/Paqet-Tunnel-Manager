@@ -2,9 +2,12 @@
 import asyncio
 import base64
 import binascii
+import hmac
 import html
 import re
+import secrets
 import ssl
+import time
 
 import acme
 import panel as p
@@ -14,6 +17,8 @@ PORT = 8447
 ROUTE = re.compile(rb"(GET|POST) /activate/([a-f0-9]{64}) HTTP/1\.[01]\r\n")
 DOH = re.compile(rb"(GET|POST) /dns-query(?:\?dns=([A-Za-z0-9_-]+))? HTTP/1\.[01]\r\n")
 MAX_QUERY = 4096
+FORM_KEY = secrets.token_bytes(32)
+FORM_LIFETIME = 600
 PAGE = """<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>فعال‌سازی DNS</title>
 <style>body{{margin:0;padding:24px;background:#0b0c11;color:#e9fff9;font:16px/1.85 system-ui}}
@@ -32,7 +37,7 @@ def context(domain):
     return result
 
 
-async def respond(writer, title, message, *, address="", client="", days=None, form=False, status="200 OK"):
+async def respond(writer, title, message, *, address="", client="", days=None, proof="", status="200 OK"):
     details = ''
     if days is not None:
         details = f'<p>زمان باقی‌مانده: {days} روز</p>'
@@ -40,7 +45,8 @@ async def respond(writer, title, message, *, address="", client="", days=None, f
         details += f'<p>DNS اصلی <code>{html.escape(address)}</code></p>'
     if client:
         details += f'<p>IP فعلی <code>{html.escape(client)}</code></p>'
-    button = '<form method="post"><button type="submit">ثبت IP فعلی</button></form>' if form else ''
+    button = (f'<form method="post"><input type="hidden" name="proof" value="{proof}">'
+              '<button type="submit">ثبت IP فعلی</button></form>') if proof else ''
     body = PAGE.format(title=html.escape(title), message=html.escape(message), details=details, form=button).encode()
     headers = (f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
                "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
@@ -53,6 +59,29 @@ async def respond(writer, title, message, *, address="", client="", days=None, f
 def header(lines, name):
     values = [line.partition(b":")[2].strip() for line in lines if line.partition(b":")[0].lower() == name]
     return values[0] if len(values) == 1 else b""
+
+
+def form_proof(token, client, timestamp):
+    tag = hmac.digest(FORM_KEY, b"|".join((token, client.encode("ascii"), str(timestamp).encode())), "sha256")
+    return f"{timestamp}.{tag.hex()}"
+
+
+async def valid_form(reader, headers, token, client, origin):
+    presented_origin = header(headers, b"origin")
+    if presented_origin not in (b"", b"null", origin.encode("ascii")) or header(headers, b"sec-fetch-site") == b"cross-site":
+        return False
+    kind = header(headers, b"content-type").partition(b";")[0].lower()
+    length = header(headers, b"content-length")
+    if kind != b"application/x-www-form-urlencoded" or not re.fullmatch(rb"[0-9]{1,3}", length) or int(length) > 128:
+        return False
+    body = await asyncio.wait_for(reader.readexactly(int(length)), 3)
+    match = re.fullmatch(rb"proof=([0-9]{1,12})\.([a-f0-9]{64})", body)
+    if not match:
+        return False
+    timestamp = int(match[1])
+    now = int(time.time())
+    return (0 <= now - timestamp <= FORM_LIFETIME
+            and hmac.compare_digest(body[6:], form_proof(token, client, timestamp).encode()))
 
 
 async def doh(service, reader, writer, match, headers, client):
@@ -90,6 +119,11 @@ async def handle(service, reader, writer):
         request = lines[0] + b"\r\n"
         origin = service.activation_base()
         client = writer.get_extra_info("peername")[0]
+        if origin and request in (b"GET /healthz HTTP/1.1\r\n", b"GET /healthz HTTP/1.0\r\n"):
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\n"
+                         b"Connection: close\r\nContent-Length: 17\r\n\r\npaqet-dns-ready\r\n")
+            await asyncio.wait_for(writer.drain(), 3)
+            return
         if origin and (query := DOH.fullmatch(request)):
             await doh(service, reader, writer, query, lines[1:], client)
             return
@@ -98,15 +132,15 @@ async def handle(service, reader, writer):
             await respond(writer, "لینک پیدا نشد", "لینک ثبت IP را از مدیر سرویس بگیرید.", status="404 Not Found")
             return
         method, token = match.groups()
-        if method == b"POST":
-            if header(lines[1:], b"origin") != origin.encode("ascii"):
-                await respond(writer, "درخواست پذیرفته نشد", "لینک اصلی را در مرورگر باز کنید.", status="403 Forbidden")
-                return
+        if method == b"POST" and not await valid_form(reader, lines[1:], token, client, origin):
+            await respond(writer, "درخواست پذیرفته نشد", "لینک اصلی را دوباره از همین اینترنت باز کنید و IP را ثبت کنید.", status="403 Forbidden")
+            return
         report = await service.enroll(token.decode("ascii"), client, method == b"POST")
         await respond(writer, "IP ثبت شد" if method == b"POST" else "فعال‌سازی DNS اختصاصی",
                       "DNS زیر را در تنظیمات دستگاه وارد کنید." if method == b"POST" else
                       "گوشی و دستگاه بازی را به یک اینترنت مشترک وصل کنید. سپس IP فعلی را ثبت کنید.",
-                      address=report["address"], client=client, days=report["days"], form=method == b"GET")
+                      address=report["address"], client=client, days=report["days"],
+                      proof=form_proof(token, client, int(time.time())) if method == b"GET" else "")
     except p.Problem as error:
         try:
             await respond(writer, "ثبت IP انجام نشد", str(error), status="409 Conflict")

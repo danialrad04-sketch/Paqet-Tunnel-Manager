@@ -774,8 +774,17 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 .dns-banner .tile-icon{background:var(--accent-soft);color:var(--accent);flex:none}
 .dns-banner .badge{margin-inline-start:auto}
 .dns-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.dns-side{display:grid;gap:16px;min-width:0}
+.dns-layout:has(.dns-side[hidden]){grid-template-columns:1fr}
 .dns-presets{min-width:0;margin:0;padding:12px;border:1px solid var(--border);border-radius:var(--radius)}
-#dns-presets{display:flex;flex-wrap:wrap;gap:8px;max-height:13rem;overflow:auto;overscroll-behavior:contain}
+.dns-catalog-tools{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px;margin-block-end:12px}
+.dns-catalog-tools .field{grid-column:1/-1}
+.dns-catalog-tabs{display:flex;gap:5px;flex-wrap:wrap}
+.dns-catalog-tabs .btn[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent)}
+#dns-presets{display:grid;gap:12px;max-height:17rem;overflow:auto;overscroll-behavior:contain;padding:2px}
+.dns-catalog-group h3{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 6px}
+.dns-catalog-options{display:flex;gap:7px;flex-wrap:wrap}
+#dns-site-form button{align-self:end;justify-self:start}
 #dns-presets label{display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--radius-sm)}
 #dns-presets label:has(input:checked){color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line)}
 #dns-customers li,#dns-activity li{flex-wrap:wrap}

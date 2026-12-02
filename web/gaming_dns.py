@@ -24,9 +24,11 @@ import dns.rdatatype
 import dns.rrset
 
 import dns_link
+from dns_catalog import GROUPS, SERVICES, catalog
 import dns_activation
 import acme
 import panel as p
+from relay import ProbeTLS, read_probe_header
 
 
 DNS_PORT = 53
@@ -39,32 +41,6 @@ PLANS = {"trial": ("آزمایشی", 7), "monthly": ("ماهانه", 30), "quart
 UPSTREAMS = {
     "cloudflare": ("1.1.1.1", "cloudflare-dns.com"),
     "quad9": ("9.9.9.9", "dns.quad9.net"),
-}
-SERVICES = {
-    "playstation": ("PlayStation", ("playstation.com", "playstation.net", "pscdn.co", "sonyentertainmentnetwork.com")),
-    "xbox": ("Xbox", ("xbox.com", "xboxlive.com", "gamepass.com")),
-    "steam": ("Steam", ("steampowered.com", "steamcommunity.com", "steamstatic.com", "valvesoftware.com")),
-    "epic": ("Epic Games", ("epicgames.com",)),
-    "battle": ("Battle.net", ("battle.net", "blizzard.com")),
-    "nintendo": ("Nintendo", ("nintendo.com", "nintendo.net")),
-    "ea": ("EA · Apex · FC", ("ea.com", "easports.com", "eacdn.com", "apexlegends.com", "battlefield.com")),
-    "ubisoft": ("Ubisoft", ("ubisoft.com", "ubi.com")),
-    "riot": ("Riot · Valorant · LoL", ("riotgames.com", "valorant.com", "leagueoflegends.com")),
-    "rockstar": ("Rockstar", ("rockstargames.com", "take2games.com")),
-    "bethesda": ("Bethesda", ("bethesda.net",)),
-    "roblox": ("Roblox", ("roblox.com", "rbxcdn.com")),
-    "minecraft": ("Minecraft", ("minecraft.net", "minecraftservices.com", "mojang.com")),
-    "gog": ("GOG · itch.io", ("gog.com", "itch.io")),
-    "hoyo": ("HoYoverse", ("hoyoverse.com", "mihoyo.com")),
-    "pubg": ("PUBG", ("pubg.com", "krafton.com")),
-    "supercell": ("Supercell", ("supercell.com",)),
-    "faceit": ("FACEIT", ("faceit.com",)),
-    "discord": ("Discord", ("discord.com", "discord.gg", "discordapp.com", "discordapp.net")),
-    "twitch": ("Twitch", ("twitch.tv", "ttvnw.net")),
-    "spotify": ("Spotify", ("spotify.com", "scdn.co")),
-    "github": ("GitHub", ("github.com", "githubassets.com", "githubusercontent.com")),
-    "jetbrains": ("JetBrains", ("jetbrains.com",)),
-    "ai": ("ChatGPT · Claude", ("chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "anthropic.com")),
 }
 HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 REDIRECT_TYPES = {dns.rdatatype.A, dns.rdatatype.AAAA, dns.rdatatype.SVCB, dns.rdatatype.HTTPS}
@@ -470,7 +446,7 @@ class GamingDNS:
                 for key, row in self.state["customers"].items()]
         settings = {name: value for name, value in self.state["settings"].items() if name != "key"}
         return {"settings": settings, "online": bool(self.listeners), "demo": self.demo,
-                "services": [{"id": key, "label": item[0]} for key, item in SERVICES.items()],
+                "services": catalog(), "groups": {key: title for key, (title, _) in GROUPS.items()},
                 "error": self.last_error, "customers": rows, "plans": PLANS,
                 "activation": self.activation_base(), "certificate_job": self.certificate_job,
                 "activity": [item for item in reversed(self.recent) if item["time"] >= now - 3600][:50]}
@@ -486,6 +462,47 @@ class GamingDNS:
         if settings["enabled"] and settings.get("activation_domain") and (self.demo or self.activation_context):
             return f"https://{settings['activation_domain']}:{dns_activation.PORT}"
         return ""
+
+    async def activation_check(self, value, advertised):
+        domain = self.activation_domain(value)
+        settings = self.state["settings"]
+        try:
+            expected = ipv4(advertised or settings["address"], public=True)
+        except (ValueError, TypeError):
+            expected = ""
+        report = {"domain": domain, "expected": expected, "ipv4": [], "ipv6": [], "dns_ok": False,
+                  "certificate": acme.inspect(domain)["status"], "listener": "inactive"}
+        if self.demo:
+            return {**report, "ipv4": [expected] if expected else [], "dns_ok": True, "certificate": "ready",
+                    "listener": "ready" if self.activation_base() else "inactive"}
+        entry = settings if settings.get("mode") == "entry" else None
+
+        async def records(kind):
+            query = dns.message.make_query(domain, kind)
+            reply = await self.resolver(query, settings["upstream"], use_cache=False, entry=entry)
+            return None if reply is None else sorted({item.address for group in reply.answer if group.rdtype == kind for item in group})
+
+        async def local_https():
+            if settings.get("activation_domain") != domain or not self.activation_base():
+                return "inactive"
+            writer = None
+            try:
+                reader, writer = await asyncio.wait_for(asyncio.open_connection(settings["bind"], dns_activation.PORT,
+                                                                              ssl=self.ssl, server_hostname=domain), 3)
+                writer.write(f"GET /healthz HTTP/1.1\r\nHost: {domain}:{dns_activation.PORT}\r\nConnection: close\r\n\r\n".encode())
+                await asyncio.wait_for(writer.drain(), 1)
+                header = await asyncio.wait_for(reader.readline(), 2)
+                return "ready" if header.startswith(b"HTTP/1.1 200 ") else "http"
+            except ssl.SSLCertVerificationError:
+                return "verify"
+            except (OSError, ValueError, asyncio.TimeoutError):
+                return "connect"
+            finally:
+                if writer:
+                    writer.close()
+
+        a, aaaa, listener = await asyncio.gather(records(dns.rdatatype.A), records(dns.rdatatype.AAAA), local_https())
+        return {**report, "dns_ok": a is not None, "ipv4": a or [], "ipv6": aaaa or [], "listener": listener}
 
     async def certificate(self, value):
         domain = self.activation_domain(value)
@@ -747,22 +764,27 @@ class GamingDNS:
                 self.work -= 1
 
     async def remote_ips(self, name, settings):
-        result = await self.resolver(dns.message.make_query(name, "A"), settings["upstream"])
         own = self.local_addresses | {settings["address"], settings["bind"]}
-        if result is None:
-            return []
         current = dns.name.from_text(name)
-        answer = None
-        for _ in range(8):
-            answer = next((record for record in result.answer if record.name == current and record.rdtype == dns.rdatatype.A), None)
-            if answer is not None:
+        visited = set()
+        answer = []
+        for _ in range(3):
+            requested = current
+            result = await self.resolver(dns.message.make_query(requested, "A"), settings["upstream"])
+            if result is None:
                 break
-            alias = next((record for record in result.answer if record.name == current and record.rdtype == dns.rdatatype.CNAME), None)
-            if not alias:
-                return []
-            current = alias[0].target
-        if not answer:
-            return []
+            names = {(record.name, record.rdtype): record for record in result.answer}
+            while current not in visited and len(visited) < 8:
+                answer = names.get((current, dns.rdatatype.A), [])
+                if answer:
+                    break
+                alias = names.get((current, dns.rdatatype.CNAME))
+                if not alias:
+                    break
+                visited.add(current)
+                current = alias[0].target
+            if answer or current == requested or current in visited or len(visited) >= 8:
+                break
         addresses = []
         for record in answer:
             try:
@@ -780,6 +802,59 @@ class GamingDNS:
             except (OSError, asyncio.TimeoutError):
                 continue
         return None
+
+    async def open_web_stream(self, host, hello, settings):
+        if settings.get("mode") == "entry":
+            return await asyncio.wait_for(dns_link.open_tls(settings["link_port"], settings["key"], hello), 11)
+        stream = await self.dial_destination(host, settings)
+        if not stream:
+            raise ConnectionError("no destination")
+        try:
+            stream[1].write(hello)
+            await asyncio.wait_for(stream[1].drain(), 3)
+        except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
+            stream[1].close()
+            raise
+        return stream
+
+    async def test_site(self, value):
+        host = self.activation_domain(value)
+        settings = self.state["settings"]
+        if not settings["enabled"] or not approved_host(host, settings["services"]):
+            raise p.Problem("این دامنه در بسته‌های فعال نیست. دامنه را بدون https یا مسیر وارد کنید.")
+        route = "tunnel" if settings.get("mode") == "entry" else "direct"
+        if self.demo:
+            return {"host": host, "route": route, "stage": "http", "status": 200, "ms": 0, "demo": True}
+        started = self.loop.time()
+        stage, status = "upstream", None
+
+        async def request():
+            nonlocal stage, status
+            tls = ProbeTLS(self.ssl, host, None, None)
+            try:
+                tls.session.do_handshake()
+            except ssl.SSLWantReadError:
+                pass
+            tls.reader, tls.writer = await self.open_web_stream(host, tls.outgoing.read(), settings)
+            try:
+                stage = "tls"
+                await tls.perform(tls.session.do_handshake)
+                stage = "http"
+                await tls.write(f"HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                header, _ = await read_probe_header(tls.read)
+                if match := re.match(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: |\r|$)", header):
+                    status = int(match[1])
+            finally:
+                tls.writer.close()
+
+        try:
+            await asyncio.wait_for(request(), 9)
+        except ssl.SSLCertVerificationError:
+            stage = "certificate"
+        except (*dns_link.ERRORS, dns.exception.DNSException):
+            pass
+        return {"host": host, "route": route, "stage": stage, "status": status,
+                "ms": round((self.loop.time() - started) * 1000), "demo": False}
 
     async def origin(self, reader, writer):
         settings = self.state["settings"]
@@ -841,20 +916,10 @@ class GamingDNS:
             settings = self.state["settings"]
             if not approved_host(host, settings["services"]):
                 return
-            via_tunnel = settings.get("mode") == "entry"
-            route = "tls-tunnel" if via_tunnel else "tls-direct"
-            if via_tunnel:
-                stream = await asyncio.wait_for(dns_link.open_tls(settings["link_port"], settings["key"], hello), 11)
-            else:
-                stream = await self.dial_destination(host, settings)
-            if not stream:
-                return
-            upstream, remote = stream
+            route = "tls-tunnel" if settings.get("mode") == "entry" else "tls-direct"
+            upstream, remote = await self.open_web_stream(host, hello, settings)
             if self.authorize(client_ip, rate=False) != profile or writer.is_closing():
                 return
-            if not via_tunnel:
-                remote.write(hello)
-                await asyncio.wait_for(remote.drain(), 10)
             connected = True
             self.record(profile, host, route, True, start)
 
