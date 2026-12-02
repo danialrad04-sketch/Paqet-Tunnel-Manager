@@ -1171,6 +1171,9 @@ class Panel(BaseHTTPRequestHandler):
                 self.answer(202, self.server.updates.view())
             elif method == "GET" and path == "/api/overview":
                 self.answer(200, {**manager.health(), "quic": bool(self.server.relay.quic) or manager.demo})
+            elif method == "GET" and path == "/api/game-catalog":
+                from dns_catalog import game_catalog
+                self.answer(200, game_catalog())
             elif method == "GET" and path == "/api/game-vpn":
                 self.answer(200, self.server.game_vpn.view())
             elif method == "POST" and path == "/api/game-vpn":

@@ -59,3 +59,24 @@ class GameVPNTests(unittest.TestCase):
         self.assertEqual(self.vpn.services(), {"wireguard": False, "openvpn": False})
         self.vpn.gateway(self.gateway)
         self.assertEqual(len(self.vpn.view()["clients"]), 1)
+
+    def test_game_catalog_and_explicit_routes(self):
+        from dns_catalog import GAME_ROWS, GAME_TITLES, SERVICES, catalog, game_catalog
+
+        library = game_catalog()
+        self.assertEqual(len(GAME_TITLES), sum(len(rows) for rows in GAME_ROWS.values()))
+        self.assertEqual(len(library["titles"]), len(GAME_TITLES))
+        self.assertTrue(all(set(title["bundles"]) <= set(SERVICES) for title in library["titles"]))
+        steam = next(item for item in catalog() if item["id"] == "steam")
+        self.assertTrue(any("کانتر" in alias for alias in steam["aliases"]))
+        args = {"address": "vpn.example.org", "game": "cs2"}
+        result = self.vpn.issue_client({**args, "protocol": "wireguard", "routing": "auto"})
+        self.assertIn("AllowedIPs = 0.0.0.0/0", result["config"])
+        self.assertEqual(self.vpn.view()["clients"][0]["game"], "Counter-Strike 2")
+        result = self.vpn.issue_client({**args, "protocol": "openvpn", "routing": "split", "routes": "1.0.0.1"})
+        self.assertIn("route 1.0.0.1 255.255.255.255", result["config"])
+        self.assertNotIn("redirect-gateway", result["config"])
+        for bad in ({"game": "missing"}, {"routing": "split"}, {"routing": "split", "routes": "0.0.0.0/0"},
+                    {"routing": "auto", "routes": "1.0.0.1"}):
+            with self.assertRaises(relay.p.Problem):
+                self.vpn.issue_client({**args, "protocol": "wireguard", **bad})

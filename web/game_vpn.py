@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import yaml
 
+from dns_catalog import GAME_TITLES
 import panel as p
 
 
@@ -59,6 +60,24 @@ def client_routes(value):
             raise p.Problem("مقصد باید IPv4 یا شبکهٔ IPv4 باشد.") from exc
         routes.append(network)
     return [str(route) for route in ipaddress.collapse_addresses(routes)]
+
+
+def profile_routes(data):
+    mode = data.get("routing")
+    raw = data.get("routes", "")
+    if mode is None:
+        # Keep the original API behavior for clients that omit the route mode.
+        return client_routes(raw)
+    if mode == "auto":
+        if raw:
+            raise p.Problem("برای ثبت مقصد، حالت مسیر انتخابی را انتخاب کنید.")
+        return ["0.0.0.0/0"]
+    if mode == "split" and isinstance(raw, str) and raw.replace(",", " ").split():
+        routes = client_routes(raw)
+        if routes == ["0.0.0.0/0"]:
+            raise p.Problem("برای عبور همهٔ مقصدها، حالت خودکار را انتخاب کنید.")
+        return routes
+    raise p.Problem("برای مسیر انتخابی، دست‌کم یک IPv4 یا CIDR مقصد لازم است.")
 
 
 def wireguard_keys():
@@ -335,7 +354,7 @@ verb 3
         endpoint = public_endpoint(data.get("address"), hostname=True)
         port = p.number(data.get("port") or PORTS[kind], 1024, 65535, "پورت UDP ورودی")
         dns = public_endpoint(data.get("dns") or DEFAULT_DNS)
-        routes = client_routes(data.get("routes", ""))
+        routes = profile_routes(data)
         ip = NETWORKS[kind][slot]
         test = str(NETWORKS[kind][1])
         if kind == "wireguard":
@@ -373,7 +392,10 @@ verb 3
         kind = data.get("protocol")
         if kind not in self.state["gateway"].get("protocols", []):
             raise p.Problem("این پروتکل روی گیرنده فعال نشده است.")
-        label = data.get("label")
+        game = data.get("game", "")
+        if not isinstance(game, str) or game and game not in GAME_TITLES:
+            raise p.Problem("عنوان بازی در کاتالوگ پیدا نشد.")
+        label = data.get("label") or (GAME_TITLES[game][1] if game else "")
         if not isinstance(label, str) or not 1 <= len(label.strip()) <= 60 or not label.strip().isprintable():
             raise p.Problem("نام پروفایل باید بین ۱ تا ۶۰ نویسه باشد.")
         clients = self.state["clients"]
@@ -383,7 +405,7 @@ verb 3
         slot = next(slot for slot in range(10, 250) if slot not in used)
         key = "pg-" + secrets.token_hex(8)
         public, config, extension = self.client_config(data, kind, slot, key)
-        row = {"label": label.strip(), "protocol": kind, "slot": slot, "public": public, "created": int(time.time())}
+        row = {"label": label.strip(), "protocol": kind, "slot": slot, "public": public, "created": int(time.time()), "game": game}
         self.apply_clients({**clients, key: row}, key, row, revoke=False)
         return {"name": key + "." + extension, "config": config}
 
@@ -459,7 +481,8 @@ verb 3
                         for role in ("client", "server")},
             "clients": [{"id": key, "label": row["label"], "protocol": row["protocol"],
                          "ip": str(NETWORKS[row["protocol"]][row["slot"]]), "created": row["created"],
-                         "handshake": wireguard.get(row["public"], 0), "online": key in openvpn}
+                         "handshake": wireguard.get(row["public"], 0), "online": key in openvpn,
+                         "game": GAME_TITLES.get(row.get("game"), ("", ""))[1]}
                         for key, row in self.state["clients"].items()],
             "defaults": PORTS, "test": {kind: str(net[1]) for kind, net in NETWORKS.items()},
         }

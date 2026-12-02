@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=gaming-vpn">
-<script src="/app.js?v=gaming-vpn" defer></script>
+<link rel="stylesheet" href="/styles.css?v=game-catalog">
+<script src="/app.js?v=game-catalog" defer></script>
 </head>
 <body>
 
@@ -232,13 +232,14 @@
         </div>
         <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های VPN بازی">
           <button type="button" class="btn" data-section-tab="status" aria-current="page" aria-controls="vpn-status">وضعیت</button>
+          <button type="button" class="btn" data-section-tab="library" aria-controls="vpn-library">فهرست بازی‌ها</button>
           <button type="button" class="btn" data-section-tab="gateway" aria-controls="vpn-gateway">گیرندهٔ خارج</button>
           <button type="button" class="btn" data-section-tab="ingress" aria-controls="vpn-ingress">ورودی ایران</button>
           <button type="button" class="btn" data-section-tab="clients" aria-controls="vpn-clients">پروفایل‌های بازی</button>
         </nav>
         <div class="workspace-view" id="vpn-status" data-section-view="status">
           <article class="card">
-            <div class="card-head"><div><h2>وضعیت VPN و تونل</h2><p class="muted">شنونده، فوروارد و آخرین اتصال مشتری از همین سرور</p></div></div>
+            <div class="card-head"><div><h2>وضعیت VPN و تونل</h2><p class="muted">شنونده، فوروارد و آخرین اتصال مشتری از همین سرور</p></div><button type="button" class="btn outline" data-section-tab="library">انتخاب بازی</button></div>
             <ul id="vpn-status-list" class="admin-list"></ul>
           </article>
           <details class="card route-help">
@@ -249,6 +250,21 @@
               <li>بعد از اتصال، نشانی آزمون داخل VPN را از دستگاه پینگ کن. برای انتخاب مسیر، پینگ و پایداری همان مسابقه را با VPN روشن و خاموش روی یک شبکه مقایسه کن.</li>
             </ol>
           </details>
+        </div>
+        <div class="workspace-view" id="vpn-library" data-section-view="library" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>کاتالوگ بازی‌های آنلاین</h2><p class="muted">پروفایل خودکار برای بازی از مسیر کامل IPv4 استفاده می‌کند. بسته‌های DNS برای میزبان‌های وب و حساب کاربری هستند.</p></div></div>
+            <div class="card-body">
+              <div class="game-catalog-filters">
+                <label class="field">نام بازی<input id="game-library-search" type="search" placeholder="کانتر، Valorant یا Warzone" autocomplete="off"></label>
+                <label class="field">سبک<select id="game-library-group"><option value="">همهٔ سبک‌ها</option></select></label>
+                <label class="field">پلتفرم<select id="game-library-platform"><option value="">همهٔ پلتفرم‌ها</option><option value="P">رایانه</option><option value="C">کنسول</option><option value="M">موبایل</option></select></label>
+              </div>
+              <p class="muted game-catalog-count" id="game-library-count" role="status">در حال دریافت فهرست…</p>
+              <div id="game-library-grid" class="game-catalog-grid"></div>
+              <div class="game-library-footer"><button id="game-library-more" class="btn outline" type="button" hidden>نمایش بازی‌های بیشتر</button><button id="game-library-custom" class="btn ghost" type="button">پروفایل برای بازی خارج از فهرست</button></div>
+            </div>
+          </article>
         </div>
         <div class="workspace-view" id="vpn-gateway" data-section-view="gateway" hidden>
           <article class="card">
@@ -286,11 +302,13 @@
               <details id="vpn-client-editor" class="advanced"><summary>ساخت پروفایل دستگاه<span class="summary-chevron" data-icon="chevron-down"></span></summary>
                 <form class="form-grid" id="vpn-client-form">
                   <label class="field wide">فایل نشانی ورودی ایران <small class="muted">اختیاری برای تکمیل خودکار نشانی و پورت</small><input type="file" id="vpn-client-entry" accept=".json,application/json"></label>
-                  <label class="field">نام دستگاه<input name="label" required maxlength="60" placeholder="رایانهٔ بازی"></label>
+                  <label class="field">بازی<select name="game"><option value="">همهٔ بازی‌ها یا عنوان سفارشی</option></select></label>
+                  <label class="field">نام دستگاه یا پروفایل<input name="label" required maxlength="60" placeholder="رایانهٔ بازی"></label>
                   <label class="field">پروتکل<select name="protocol" required></select></label>
                   <label class="field">دامنه یا IPv4 ورودی ایران<input name="address" dir="ltr" required></label>
                   <label class="field">پورت UDP ورودی<input name="port" type="number" dir="ltr" min="1024" max="65535" required></label>
-                  <label class="field wide">مقصدهای بازی برای Split Tunnel<textarea name="routes" dir="ltr" rows="2" placeholder="IPv4 یا CIDR مقصد بازی"></textarea><small class="muted">خالی بگذار تا همهٔ ترافیک IPv4 از VPN عبور کند.</small></label>
+                  <label class="field wide">مسیریابی<select name="routing"><option value="auto">خودکار · کل ترافیک IPv4</option><option value="split">مسیر انتخابی · IP یا CIDR مقصد</option></select></label>
+                  <label class="field wide" id="vpn-client-routes" hidden>مقصدهای بازی برای Split Tunnel<textarea name="routes" dir="ltr" rows="2" placeholder="IPv4 یا CIDR مقصد بازی" disabled></textarea><small class="muted">مقصدهایی را وارد کن که در همان بازی یا سرور خصوصی تأیید کرده‌ای.</small></label>
                   <label class="field wide">DNS عمومی<input name="dns" dir="ltr" value="1.1.1.1"></label>
                   <div class="inventory-actions wide"><button type="submit" class="btn primary">ساخت و دریافت پروفایل</button></div>
                 </form>

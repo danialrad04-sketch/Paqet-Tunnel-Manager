@@ -886,3 +886,23 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 .vpn-flow>div{position:relative}
 .vpn-flow>div:not(:last-child)::after{content:"";position:absolute;inset-inline-end:-1px;top:50%;
   width:7px;height:7px;transform:translate(-50%,-50%) rotate(45deg);background:var(--card);border:1px solid var(--accent-line);z-index:1}
+
+.game-catalog-filters{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px}
+.game-catalog-count{margin-block:14px 10px}
+.game-catalog-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px}
+.game-title-card{display:flex;flex-direction:column;min-width:0;gap:8px;padding:14px;border:1px solid var(--border);
+  border-radius:var(--radius);background:var(--bg-elev)}
+.game-title-card h3{margin:0;overflow-wrap:anywhere;font-size:15px;line-height:1.55}
+.game-title-card p{margin:0;font-size:12px}
+.game-title-card details{font-size:12px;color:var(--muted)}
+.game-title-card summary{cursor:pointer;padding-block:6px}
+.game-title-card ul{margin:4px 0 0;padding-inline-start:18px}
+.game-title-card li{padding-block:3px}
+.game-title-card li code{display:block;overflow-wrap:anywhere}
+.game-title-card li a{color:var(--accent)}
+.game-title-card .inventory-actions{margin-block-start:auto}
+.game-library-footer{display:flex;flex-wrap:wrap;gap:8px;margin-block-start:12px}
+@media (max-width:640px){
+  .game-catalog-filters{grid-template-columns:1fr 1fr}
+  .game-catalog-filters .field:first-child{grid-column:1/-1}
+}

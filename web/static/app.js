@@ -525,7 +525,7 @@ function selectPage(page, {history = true, focus = false} = {}) {
   for (const name of Object.keys(pages)) document.getElementById(name).hidden = page !== name;
   $("#quick-panel-update").hidden = page === "updates";
   if (page === "gaming-dns") loadGamingDNS();
-  if (page === "game-vpn") loadGameVPN();
+  if (page === "game-vpn") { loadGameVPN(); loadGameLibrary(); }
   if (page === "relays") loadRelays();
   if (page === "updates") loadUpdates();
   if (page === "host" && !$("#host-network").hidden) loadReport();
@@ -2376,7 +2376,7 @@ dnsSettings.addEventListener("invalid", event => {
 }, true);
 
 function filterDNSCatalog() {
-  const search = $("#dns-catalog-search").value.trim().toLowerCase();
+  const search = normalizeGameSearch($("#dns-catalog-search").value);
   const selectedOnly = $("#dns-catalog-selected").checked;
   const options = $("#dns-presets");
   let visible = 0;
@@ -2396,7 +2396,7 @@ function filterDNSCatalog() {
 
 function renderDNSCatalog(services, groups, enabled) {
   const sections = new Map();
-  for (const {id, label, domains, group, exact, support} of services) {
+  for (const {id, label, domains, group, exact, support, aliases} of services) {
     if (!sections.has(group)) {
       const section = document.createElement("section");
       section.className = "dns-catalog-group";
@@ -2409,7 +2409,7 @@ function renderDNSCatalog(services, groups, enabled) {
       sections.set(group, section);
     }
     const field = document.createElement("label");
-    field.dataset.search = [label, id, ...domains].join(" ").toLowerCase();
+    field.dataset.search = normalizeGameSearch([label, id, ...domains, ...(aliases || [])].join(" "));
     field.title = domains.join(", ");
     const check = document.createElement("input");
     check.type = "checkbox";
@@ -2608,6 +2608,7 @@ function renderGamingDNS(data, updateSettings = false) {
     }
     dnsSettings.elements.enabled.checked = settings.enabled;
     renderDNSCatalog(data.services, data.groups, settings.services);
+    if (pendingDNSGame) chooseGameDNSBundles(pendingDNSGame);
   }
   renderDNSMode();
   renderDNSPerformance(data);
@@ -3032,12 +3033,151 @@ dnsPage.addEventListener("click", async event => {
   finally { button.disabled = action === "policy-rollback" && !dnsReport.ops.rollback; }
 });
 
+const gamePlatformNames = {P:"رایانه", C:"کنسول", M:"موبایل"};
+const gameLibraryPageSize = 24;
+let gameLibraryLimit = gameLibraryPageSize;
+let gameLibrary;
+let gameLibraryLoading = false;
+let pendingDNSGame;
+
+function normalizeGameSearch(value) {
+  return value.normalize("NFKC").toLowerCase().replace(/ك/g, "ک").replace(/ي|ى/g, "ی")
+    .replace(/[‌ـ]/g, " ").replace(/[ً-ٟ]/g, "").trim();
+}
+
+async function loadGameLibrary() {
+  if (gameLibrary || gameLibraryLoading) return;
+  gameLibraryLoading = true;
+  try {
+    gameLibrary = await api("game-catalog");
+    const groups = Object.entries(gameLibrary.groups);
+    $("#game-library-group").append(...groups.map(([id, name]) => new Option(name, id)));
+    vpnClientForm.elements.game.append(...groups.map(([id, name]) => {
+      const group = document.createElement("optgroup");
+      group.label = name;
+      for (const game of gameLibrary.titles.filter(game => game.group === id)) group.append(new Option(game.title, game.id));
+      return group;
+    }));
+    renderGameLibrary();
+  } catch (error) {
+    $("#game-library-count").textContent = error.message;
+  } finally { gameLibraryLoading = false; }
+}
+
+function renderGameLibrary() {
+  if (!gameLibrary) return;
+  const query = normalizeGameSearch($("#game-library-search").value).split(/\s+/).filter(Boolean);
+  const group = $("#game-library-group").value, platform = $("#game-library-platform").value;
+  const matches = gameLibrary.titles.filter(game => {
+    const index = normalizeGameSearch([game.title, game.id, game.aliases].join(" "));
+    return (!group || game.group === group) && (!platform || game.platforms.includes(platform)) &&
+      query.every(word => index.includes(word));
+  });
+  const grid = $("#game-library-grid");
+  grid.replaceChildren();
+  $("#game-library-count").textContent = matches.length ? digits.format(matches.length) + " عنوان از " +
+    digits.format(gameLibrary.titles.length) + " مورد" : "بازی‌ای با این جست‌وجو پیدا نشد.";
+  $("#game-library-more").hidden = matches.length <= gameLibraryLimit;
+  for (const game of matches.slice(0, gameLibraryLimit)) {
+    const card = document.createElement("article");
+    card.className = "game-title-card";
+    const title = document.createElement("h3");
+    title.textContent = game.title;
+    title.dir = "auto";
+    const type = document.createElement("p");
+    type.className = "muted";
+    type.textContent = gameLibrary.groups[game.group] + " · " + game.platforms.map(code => gamePlatformNames[code]).join("، ");
+    const details = document.createElement("details");
+    const caption = document.createElement("summary");
+    caption.textContent = "بسته‌ها و دامنه‌های DNS";
+    const bundles = document.createElement("ul");
+    for (const key of game.bundles) {
+      const info = gameLibrary.bundles[key];
+      const row = listEntry(bundles, info.name, info.domains.join("، "));
+      if (info.support) {
+        const link = document.createElement("a");
+        link.href = info.support;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "راهنمای ناشر";
+        row.append(link);
+      }
+    }
+    details.append(caption, bundles);
+    const actions = document.createElement("div");
+    actions.className = "inventory-actions";
+    listButton(actions, "ساخت پروفایل", () => openGameProfile(game));
+    listButton(actions, "انتخاب بسته‌های DNS", () => {
+      pendingDNSGame = game;
+      selectPage("gaming-dns");
+    });
+    card.append(title, type, details, actions);
+    grid.append(card);
+  }
+}
+
+function chooseGameDNSBundles(game) {
+  pendingDNSGame = undefined;
+  selectDNSTab("settings", {moveFocus:true});
+  $("#dns-presets").closest("details").open = true;
+  $("#dns-catalog-search").value = game.id;
+  $("#dns-catalog-selected").checked = false;
+  $('[data-dns-catalog="games"]').click();
+  for (const option of $("#dns-presets").querySelectorAll('input[name="services"]')) {
+    if (game.bundles.includes(option.value)) option.checked = true;
+  }
+  filterDNSCatalog();
+  $("#dns-catalog-search").focus();
+  toast("بسته‌ها برای " + game.title + " انتخاب شدند. برای اعمال، تنظیمات را ذخیره کن.");
+}
+
+function openGameProfile(game) {
+  selectPanelView($("#game-vpn"), "clients");
+  $("#vpn-client-editor").open = true;
+  vpnClientForm.elements.game.value = game?.id || "";
+  vpnClientForm.elements.routing.value = "auto";
+  vpnClientForm.elements.label.value = "";
+  vpnClientForm.elements.label.required = !game;
+  vpnClientForm.elements.label.placeholder = game?.title || "رایانهٔ بازی";
+  syncVPNRouting();
+  vpnClientForm.elements.game.focus();
+}
+
+for (const id of ["game-library-search", "game-library-group", "game-library-platform"]) {
+  document.getElementById(id).addEventListener(id.endsWith("search") ? "input" : "change", () => {
+    gameLibraryLimit = gameLibraryPageSize;
+    renderGameLibrary();
+  });
+}
+$("#game-library-more").onclick = () => {
+  const prior = gameLibraryLimit;
+  gameLibraryLimit += gameLibraryPageSize;
+  renderGameLibrary();
+  $("#game-library-grid").children[prior]?.querySelector("summary").focus();
+};
+$("#game-library-custom").onclick = () => openGameProfile();
+
 const vpnGatewayForm = $("#vpn-gateway-form");
 const vpnIngressForm = $("#vpn-ingress-form");
 const vpnClientForm = $("#vpn-client-form");
 const vpnProtocol = {wireguard:"WireGuard", openvpn:"OpenVPN"};
 let vpnData;
 let vpnEntryFile;
+
+function syncVPNRouting() {
+  const form = vpnClientForm.elements;
+  const split = form.routing.value === "split";
+  form.routes.disabled = !split;
+  form.routes.required = split;
+  $("#vpn-client-routes").hidden = !split;
+}
+vpnClientForm.elements.routing.onchange = syncVPNRouting;
+vpnClientForm.elements.game.onchange = event => {
+  const game = gameLibrary?.titles.find(game => game.id === event.target.value);
+  vpnClientForm.elements.label.placeholder = game?.title || "رایانهٔ بازی";
+  vpnClientForm.elements.label.required = !game;
+};
+
 
 function vpnOptions(field, items, placeholder, initial) {
   const previous = field.value || initial;
@@ -3082,7 +3222,8 @@ function renderGameVPN(data) {
     const state = client.protocol === "wireguard" ?
       (client.handshake ? "آخرین دست‌دهی " + new Date(client.handshake * 1000).toLocaleString("fa-IR") : "در انتظار دست‌دهی") :
       (client.online ? "متصل" : "قطع");
-    const line = listEntry(clientList, client.label + " · " + vpnProtocol[client.protocol], client.ip + " · " + state);
+    const title = [client.label, client.game && client.game !== client.label && client.game, vpnProtocol[client.protocol]];
+    const line = listEntry(clientList, title.filter(Boolean).join(" · "), client.ip + " · " + state);
     listButton(line, "ابطال", async () => {
       if (!await confirmAction(client.protocol === "openvpn" ?
         "پروفایل باطل شود؟ سرویس OpenVPN یک بار راه‌اندازی مجدد می‌شود." : "پروفایل باطل شود؟",
@@ -3100,7 +3241,10 @@ async function loadGameVPN() {
   catch (error) { showError("#vpn-result", error.message); }
   finally { button.disabled = false; }
 }
-$("#vpn-refresh").onclick = loadGameVPN;
+$("#vpn-refresh").onclick = () => {
+  loadGameVPN();
+  loadGameLibrary();
+};
 
 function fillVPNClientEndpoint(force = false) {
   const {protocol, address, port} = vpnClientForm.elements;
