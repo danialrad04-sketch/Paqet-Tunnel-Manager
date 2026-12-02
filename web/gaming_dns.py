@@ -28,7 +28,7 @@ import dns_ops
 import dns_game
 import dns_link
 from dns_cache import ResolverCache
-from dns_catalog import GROUPS, SERVICES, catalog
+from dns_catalog import EXACT_SERVICES, GROUPS, SERVICES, catalog
 import dns_activation
 import acme
 import panel as p
@@ -58,7 +58,7 @@ def ipv4(value, *, public=False):
 
 
 def approved_host(host, services):
-    return bool(HOSTNAME.fullmatch(host)) and any(host == domain or host.endswith("." + domain)
+    return bool(HOSTNAME.fullmatch(host)) and any(host == domain or key not in EXACT_SERVICES and host.endswith("." + domain)
                for key in services for domain in SERVICES[key][1])
 
 
@@ -234,6 +234,8 @@ class GamingDNS(dns_ops.DNSOperations):
         self.last_route = {}
         self.local_addresses = set()
         self.recent = deque(maxlen=240)
+        self.site_checks = {}
+        self.site_tasks = {}
 
     async def start(self):
         if self.replica_task is None:
@@ -286,7 +288,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 udp, _ = await self.loop.create_datagram_endpoint(
                     lambda r=rule: dns_game.GameIngress(self, settings, r), local_addr=(host, rule["port"]))
                 listeners.append(udp)
-            if settings["services"]:
+            if settings["services"] or settings.get("custom_https"):
                 detail = f"{host}:{self.tls_port} · TCP"
                 listeners.append(await asyncio.start_server(self.gateway, host, self.tls_port, backlog=64))
             if settings.get("activation_domain"):
@@ -333,6 +335,11 @@ class GamingDNS(dns_ops.DNSOperations):
             raise p.Problem("آدرس IPv4 رابط و IPv4 عمومی سرویس را وارد کنید.") from error
         choice = {"enabled": enabled, "bind": bind, "address": address, "upstream": upstream, "mode": mode,
                   "services": sorted(set(services)), "log_sites": mode != "origin" and data.get("log_sites") is True}
+        choice["custom_https"] = data.get("custom_https", self.state["settings"].get("custom_https")) is True
+        watched = data.get("watch_sites", self.state["settings"].get("watch_sites", [])) if mode == "entry" else []
+        if not isinstance(watched, list) or len(watched) > 24:
+            raise p.Problem("حداکثر ۲۴ دامنهٔ پایش خودکار قابل ثبت است.")
+        choice["watch_sites"] = sorted({self.activation_domain(host) for host in watched})
         secondary = data.get("secondary", self.state["settings"].get("secondary", ""))
         try:
             if secondary and mode != "origin":
@@ -388,7 +395,7 @@ class GamingDNS(dns_ops.DNSOperations):
                     await self.check_entry_settings(choice, previous)
             addresses = await asyncio.to_thread(self.host_addresses) if enabled else []
             layout = lambda config: (config["enabled"], config.get("mode", "direct"), config["bind"],
-                                     bool(config["services"]), config.get("origin_port"), config.get("activation_domain"),
+                                     bool(config["services"] or config.get("custom_https")), config.get("origin_port"), config.get("activation_domain"),
                                      config.get("game_rules", []), config.get("link_port"), config.get("key"), config.get("backup"))
             rebind = layout(previous) != layout(choice) or (enabled and not self.listeners)
             if rebind:
@@ -419,6 +426,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 self.recent.clear()
             self.local_addresses = set(addresses)
             if previous != choice:
+                self.site_checks.clear()
                 self.cache.clear()
                 self.route_health.clear()
                 self.last_route.clear()
@@ -454,6 +462,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 known = old.get(name, {})
                 if (previous.get("enabled") and previous.get("mode") == "entry"
                         and all(route.get(key) == known.get(key) for key in ("key", "link_port", "target_port"))
+                        and (not choice.get("custom_https") or previous.get("custom_https"))
                         and set(choice["services"]) <= set(previous["services"])
                         and all(rule in previous.get("game_rules", []) for rule in choice.get("game_rules", []))):
                     continue
@@ -468,6 +477,14 @@ class GamingDNS(dns_ops.DNSOperations):
                 for item in choice["game_rules"]:
                     if [item["host"], item["port"]] not in registered:
                         raise p.Problem(f"مسیر UDP {item['host']}:{item['port']} روی گیرنده آماده نیست. ابتدا خارج را تنظیم کنید.")
+            if choice.get("custom_https") and not self.demo:
+                try:
+                    supported = await asyncio.wait_for(dns_link.request(route["link_port"], route["key"], dns_link.MANAGED_CAPS), 2)
+                except dns_link.ERRORS:
+                    supported = None
+                if supported != dns_link.OK:
+                    label = "پشتیبان" if name == "backup" else "اصلی"
+                    raise p.Problem(f"مسیر HTTPS سفارشی روی گیرندهٔ {label} فعال نیست. ابتدا گیرنده را به‌روز و گزینه را فعال کنید.")
             if missing := set(choice["services"]) - set(available):
                 labels = "، ".join(SERVICES[name][0] for name in sorted(missing))
                 label = "پشتیبان" if name == "backup" else "اصلی"
@@ -559,6 +576,8 @@ class GamingDNS(dns_ops.DNSOperations):
                         "replica": (self.state.get("replica") or {}).get("domain"), "sync": self.sync_time,
                         "alert": " · ".join(alerts)},
                 "cache": self.cache.view(), "routing": self.routing_view(),
+                "site_checks": [{key: value for key, value in item.items() if key != "retry"}
+                                for item in reversed(self.site_checks.values())],
                 "activity": [item for item in reversed(self.recent) if item["time"] >= now - 3600][:50]}
 
     async def clear_cache(self):
@@ -703,10 +722,10 @@ class GamingDNS(dns_ops.DNSOperations):
                     "registered": self.index.get(address) == key, "expires": row["expires"], "plan": PLANS[row.get("plan", "custom")][0],
                     "days": int((row["expires"] - now + 86399) // 86400)}
 
-    def record(self, key, host, route, ok, start):
+    def record(self, key, host, route, ok, start, *, rcode=None):
         if self.state["settings"].get("log_sites") and HOSTNAME.fullmatch(host):
             self.recent.append({"time": time.time(), "customer": key, "host": host, "route": route,
-                                "ok": ok, "ms": round((self.loop.time() - start) * 1000)})
+                                "ok": ok, "rcode": rcode, "ms": round((self.loop.time() - start) * 1000)})
 
     async def profile(self):
         settings = self.state["settings"]
@@ -758,7 +777,7 @@ class GamingDNS(dns_ops.DNSOperations):
         items = []
         for name, port, tunnel in routes:
             protocols = {}
-            for protocol in ("dns", "https"):
+            for protocol in ("dns", "https", "game"):
                 info = self.route_health.get((protocol, name), {})
                 values = info.get("samples", ())
                 protocols[protocol] = {"ok": info.get("ok", 0), "fail": info.get("fail", 0),
@@ -818,7 +837,7 @@ class GamingDNS(dns_ops.DNSOperations):
             return list(SERVICES)
         try:
             response = await asyncio.wait_for(dns_link.request(entry["link_port"], entry["key"], dns_link.PING), 3)
-            if len(response) <= 1024:
+            if len(response) <= 4096:
                 result = json.loads(response)
                 if isinstance(result, list) and all(isinstance(item, str) for item in result):
                     return result
@@ -871,6 +890,8 @@ class GamingDNS(dns_ops.DNSOperations):
             name = query.question[0].name.to_text(omit_final_dot=True).lower()
             record_type = query.question[0].rdtype
             settings = self.state["settings"]
+            if record_type == dns.rdatatype.A:
+                self.watch_site(name, settings)
             if record_type in REDIRECT_TYPES and (self.allow(name, settings) or any(r["host"] == name for r in settings.get("game_rules", []))):
                 reply = redirected(query, settings["address"])
                 route = "rewrite"
@@ -889,7 +910,8 @@ class GamingDNS(dns_ops.DNSOperations):
                 reply.flags |= dns.flags.RA | dns.flags.TC
                 packet = reply.to_wire(max_size=limit)
             self.counts[profile] += 1
-            self.record(profile, name, route, reply.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN), start)
+            code = reply.rcode()
+            self.record(profile, name, route, code == dns.rcode.NOERROR, start, rcode=dns.rcode.to_text(code))
             return packet
         except (ValueError, dns.exception.DNSException, UnicodeError):
             return None
@@ -989,14 +1011,14 @@ class GamingDNS(dns_ops.DNSOperations):
                     task.cancel()
                     task.add_done_callback(discard)
 
-    async def open_web_stream(self, host, hello, settings):
+    async def open_web_stream(self, host, hello, settings, *, managed=False):
         if settings.get("mode") == "entry":
             routes = self.ordered_entry_routes(settings, "https")
             timeout = 5 if len(routes) > 1 else 11
             for name, route in routes:
                 started = self.loop.time()
                 try:
-                    reader, writer = await asyncio.wait_for(dns_link.open_tls(route["link_port"], route["key"], hello), timeout)
+                    reader, writer = await asyncio.wait_for(dns_link.open_tls(route["link_port"], route["key"], hello, managed=managed), timeout)
                 except dns_link.DestinationUnavailable:
                     self.record_route("https", name, started, False)
                     continue
@@ -1017,11 +1039,80 @@ class GamingDNS(dns_ops.DNSOperations):
             raise
         return (*stream, "direct")
 
+    def require_custom_sites(self):
+        settings = self.state["settings"]
+        if not settings.get("custom_https") or settings.get("mode") == "origin" or self.state.get("replica"):
+            raise p.Problem("تنظیم سایت‌ها روی ورودی اصلی با گزینهٔ مسیر HTTPS سفارشی انجام می‌شود.")
+
+    def watch_site(self, host, settings):
+        if (settings.get("mode") != "entry" or not settings.get("custom_https") or self.state.get("replica")
+                or host not in settings.get("watch_sites", ()) or self.allow(host, settings)
+                or any(rule["host"] == host for rule in settings.get("game_rules", ()))
+                or self.matching_policy(host, settings) or host in self.site_tasks or len(self.site_tasks) >= 2):
+            return
+        if self.loop.time() < self.site_checks.get(host, {}).get("retry", 0):
+            return
+
+        async def watch():
+            try:
+                if self.state["settings"] is settings:
+                    await self.diagnose_site(host, repair=True)
+            except (OSError, p.Problem):
+                logging.info("Gaming DNS skipped an automatic site rule for %s", host)
+            finally:
+                self.site_tasks.pop(host, None)
+
+        self.site_tasks[host] = asyncio.create_task(watch())
+
+    async def diagnose_site(self, value, *, repair=False):
+        host = self.activation_domain(value)
+        settings = self.state["settings"]
+        if not settings["enabled"]:
+            raise p.Problem("ابتدا سرویس DNS گیمینگ را فعال کنید.")
+        if settings.get("mode") == "origin":
+            raise p.Problem("آزمون مقایسهٔ مسیر از پنل ورودی انجام می‌شود.")
+        # Reuse the TLS verification and bounded HEAD probe from the existing diagnostics.
+        direct_settings = {**settings, "mode": "direct"}
+        routed = self.allow(host, settings)
+        managed = self.matching_policy(host, settings) == ("custom", "route") or not routed
+        direct = self.probe_site(host, direct_settings, timeout=9)
+        tunnel = (self.probe_site(host, settings, managed=managed, timeout=9)
+                  if settings.get("mode") == "entry" and (routed or settings.get("custom_https")) else
+                  asyncio.sleep(0, result=None))
+        direct, tunnel = await asyncio.gather(direct, tunnel)
+        direct_status = direct["status"]
+        candidate = (not self.demo and tunnel is not None and 200 <= (tunnel["status"] or 0) < 400
+                     and (direct_status is None or direct_status in (403, 451)))
+        applied = False
+        if repair and candidate:
+            async with self.lock:
+                if (self.state["settings"] is settings and not self.state.get("replica")
+                        and host in settings.get("watch_sites", ()) and settings.get("custom_https")
+                        and not self.allow(host, settings) and not self.matching_policy(host, settings)):
+                    rules = self.state.get("policy", []) + [["custom", "route", "exact", host]]
+                    if len(rules) <= 128:
+                        rules.sort(key=lambda row: (-len(row[3]), row[2] != "exact", row[3]))
+                        await self.write_policy(rules, "policy-auto-website", detail=host)
+                        applied = True
+        report = {"host": host, "direct": direct, "tunnel": tunnel, "suggested": candidate,
+                  "applied": applied, "routed": routed or applied,
+                  "udp_ports": [rule["port"] for rule in settings.get("game_rules", []) if rule["host"] == host]}
+        if self.state["settings"] is settings or applied:
+            self.site_checks.pop(host, None)
+            self.site_checks[host] = {**report, "retry": self.loop.time() + 300}
+            if len(self.site_checks) > 24:
+                self.site_checks.pop(next(iter(self.site_checks)))
+        return report
+
     async def test_site(self, value):
         host = self.activation_domain(value)
         settings = self.state["settings"]
         if not settings["enabled"] or not self.allow(host, settings):
             raise p.Problem("این دامنه در بسته‌های فعال نیست. دامنه را بدون https یا مسیر وارد کنید.")
+        managed = self.matching_policy(host, settings) == ("custom", "route")
+        return await self.probe_site(host, settings, managed=managed)
+
+    async def probe_site(self, host, settings, *, managed=False, timeout=11):
         route = "tunnel" if settings.get("mode") == "entry" else "direct"
         if self.demo:
             return {"host": host, "route": route, "stage": "http", "status": 200, "ms": 0, "demo": True}
@@ -1035,7 +1126,11 @@ class GamingDNS(dns_ops.DNSOperations):
                 tls.session.do_handshake()
             except ssl.SSLWantReadError:
                 pass
-            tls.reader, tls.writer, egress = await self.open_web_stream(host, tls.outgoing.read(), settings)
+            hello = tls.outgoing.read()
+            if managed:
+                tls.reader, tls.writer, egress = await self.open_web_stream(host, hello, settings, managed=True)
+            else:
+                tls.reader, tls.writer, egress = await self.open_web_stream(host, hello, settings)
             try:
                 stage = "tls"
                 await tls.perform(tls.session.do_handshake)
@@ -1048,7 +1143,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 tls.writer.close()
 
         try:
-            await asyncio.wait_for(request(), 11)
+            await asyncio.wait_for(request(), timeout)
         except ssl.SSLCertVerificationError:
             stage = "certificate"
         except (*dns_link.ERRORS, dns.exception.DNSException):
@@ -1068,6 +1163,8 @@ class GamingDNS(dns_ops.DNSOperations):
             response_context = b"reply" + context
             if operation == dns_link.PING:
                 await dns_link.send_frame(writer, key, response_context, json.dumps(settings["services"]).encode())
+            elif operation == dns_link.MANAGED_CAPS:
+                await dns_link.send_frame(writer, key, response_context, dns_link.OK if settings.get("custom_https") else dns_link.FAIL)
             elif operation == dns_link.GAME_ROUTES:
                 routes = [[item["host"], item["port"]] for item in settings.get("game_rules", [])]
                 await dns_link.send_frame(writer, key, response_context, json.dumps(routes).encode())
@@ -1084,7 +1181,8 @@ class GamingDNS(dns_ops.DNSOperations):
                 buffered.feed_data(packet)
                 buffered.feed_eof()
                 name, hello = await read_hello(buffered)
-                if len(hello) != len(packet) or not self.allow(name, settings):
+                allowed = settings.get("custom_https") if operation == dns_link.MANAGED_TLS else self.allow(name, settings)
+                if len(hello) != len(packet) or not allowed:
                     await dns_link.send_frame(writer, key, response_context, dns_link.FAIL)
                     return
                 stream = await self.dial_destination(name, settings)
@@ -1122,7 +1220,10 @@ class GamingDNS(dns_ops.DNSOperations):
             if not self.allow(host, settings):
                 return
             route = "tls-tunnel" if settings.get("mode") == "entry" else "tls-direct"
-            upstream, remote, _ = await self.open_web_stream(host, hello, settings)
+            if self.matching_policy(host, settings) == ("custom", "route"):
+                upstream, remote, _ = await self.open_web_stream(host, hello, settings, managed=True)
+            else:
+                upstream, remote, _ = await self.open_web_stream(host, hello, settings)
             if self.authorize(client_ip, rate=False) != profile or writer.is_closing():
                 return
             connected = True

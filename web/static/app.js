@@ -2245,7 +2245,7 @@ function filterDNSCatalog() {
 
 function renderDNSCatalog(services, groups, enabled) {
   const sections = new Map();
-  for (const {id, label, domains, group} of services) {
+  for (const {id, label, domains, group, exact, support} of services) {
     if (!sections.has(group)) {
       const section = document.createElement("section");
       section.className = "dns-catalog-group";
@@ -2258,7 +2258,7 @@ function renderDNSCatalog(services, groups, enabled) {
       sections.set(group, section);
     }
     const field = document.createElement("label");
-    field.dataset.search = [label, ...domains].join(" ").toLowerCase();
+    field.dataset.search = [label, id, ...domains].join(" ").toLowerCase();
     field.title = domains.join(", ");
     const check = document.createElement("input");
     check.type = "checkbox";
@@ -2266,6 +2266,16 @@ function renderDNSCatalog(services, groups, enabled) {
     check.value = id;
     check.checked = enabled.includes(id);
     field.append(check, label);
+    if (exact) field.title = "دامنه‌های دقیق HTTPS · " + field.title;
+    if (support) {
+      const link = document.createElement("a");
+      link.href = support;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "راهنمای شبکه";
+      link.addEventListener("click", event => event.stopPropagation());
+      field.append(link);
+    }
     sections.get(group).lastElementChild.append(field);
   }
   $("#dns-presets").replaceChildren(...sections.values());
@@ -2287,6 +2297,10 @@ function renderDNSMode() {
   const entry = mode.value === "entry";
   $("#gaming-dns").querySelectorAll(".dns-client-only").forEach(element => { element.hidden = origin; });
   $("#dns-origin-port").hidden = !origin;
+  $("#dns-watch-sites").hidden = !entry || !dnsSettings.elements.custom_https.checked;
+  $("#dns-custom-mode").textContent = origin ?
+    "گیرنده به ورودی‌های جفت‌شده اجازه می‌دهد مقصدهای HTTPS عمومی را طبق قواعد ورودی باز کنند." :
+    "برای سایت‌های دستی در حالت Paqet، این گزینه را روی ورودی و تمام گیرنده‌های مورد استفاده فعال کنید.";
   $("#dns-tunnel-fields").hidden = !entry;
   $("#dns-upstream-field").hidden = entry;
   $("#dns-link-port").hidden = Boolean(tunnel.value);
@@ -2301,7 +2315,7 @@ function renderDNSMode() {
       "DNS و دروازهٔ HTTPS روی همین میزبان اجرا می‌شوند.";
   $("#dns-export").hidden = !origin || !(dnsReport?.settings.mode === "origin" && dnsReport.settings.enabled);
 }
-for (const name of ["mode", "tunnel", "backup_enabled", "backup_tunnel"]) dnsSettings.elements[name].onchange = renderDNSMode;
+for (const name of ["mode", "tunnel", "backup_enabled", "backup_tunnel", "custom_https"]) dnsSettings.elements[name].onchange = renderDNSMode;
 
 const dnsRouteNames = {primary:"گیرندهٔ اصلی", backup:"گیرندهٔ پشتیبان", cloudflare:"Cloudflare", quad9:"Quad9"};
 function renderDNSPerformance(data) {
@@ -2326,6 +2340,7 @@ function renderDNSPerformance(data) {
   routes.replaceChildren();
   for (const route of data.routing.routes) {
     const channels = route.port ? [["dns", "DNS"], ["https", "HTTPS"]] : [["dns", "DNS"]];
+    if (route.port && data.settings.game_rules?.length) channels.push(["game", "برقراری UDP"]);
     const detail = channels.map(([kind, label]) => {
       const state = route[kind];
       const last = data.routing.last[kind] === route.name ? " · آخرین مسیر" : "";
@@ -2358,6 +2373,8 @@ function renderGamingDNS(data, updateSettings = false) {
   if (updateSettings) {
     for (const key of ["bind", "address", "upstream", "activation_domain", "link_port"]) dnsSettings.elements[key].value = settings[key] ?? "";
     dnsSettings.elements.secondary.value = settings.secondary || "";
+    dnsSettings.elements.custom_https.checked = Boolean(settings.custom_https);
+    dnsSettings.elements.watch_sites.value = (settings.watch_sites || []).join("\n");
     dnsSettings.elements.game_rules.value = (settings.game_rules || []).map(r => [r.host, r.port, r.target].filter(Boolean).join(" ")).join("\n");
     dnsSettings.elements.mode.value = settings.mode || "direct";
     dnsSettings.elements.origin_port.value = settings.origin_port || 24553;
@@ -2391,6 +2408,7 @@ function renderGamingDNS(data, updateSettings = false) {
   renderDNSMode();
   renderDNSPerformance(data);
   renderDNSOps(data, updateSettings);
+  renderDNSCustom(data);
   const activationHealth = $("#dns-activation-health");
   activationHealth.hidden = !data.activation;
   if (data.activation) activationHealth.href = data.activation + "/healthz";
@@ -2404,8 +2422,15 @@ function renderGamingDNS(data, updateSettings = false) {
     "tls-tunnel":"اتصال HTTPS از تونل", "tls-direct":"اتصال HTTPS مستقیم"};
   for (const item of data.activity || []) {
     const customer = customers.find(row => row.id === item.customer);
-    listEntry(activity, item.host, [treatments[item.route], customer?.label ?? "مشتری حذف‌شده", item.ok ? "موفق" : "ناموفق",
+    const result = item.rcode === "NXDOMAIN" ? "دامنه پیدا نشد" : item.ok ? "موفق" : (item.rcode || "ناموفق");
+    const line = listEntry(activity, item.host, [treatments[item.route], customer?.label ?? "مشتری حذف‌شده", result,
       item.ms + " ms", new Date(item.time * 1000).toLocaleTimeString("fa-IR")].join(" · "));
+    if (!item.ok && !origin) listButton(line, "بررسی مسیر", () => {
+      dnsCustomForm.elements.host.value = item.host;
+      dnsCustomForm.elements.host.focus();
+      const test = dnsCustomForm.querySelector('[value="diagnose-site"]');
+      if (!test.disabled) dnsCustomForm.requestSubmit(test);
+    });
   }
   if (!activity.children.length) listEntry(activity, "هنوز فعالیتی ثبت نشده است.");
   const rows = $("#dns-customers");
@@ -2553,6 +2578,7 @@ dnsSettings.onsubmit = async event => {
   try {
     const report = await api("gaming-dns", {action:"settings", bind:fields.get("bind").trim(), mode:fields.get("mode"),
       address:fields.get("address").trim(), upstream:fields.get("upstream"),
+      custom_https:fields.has("custom_https"), watch_sites:fields.get("watch_sites").trim().split(/\s+/).filter(Boolean),
       secondary:fields.get("secondary").trim(), game_rules:fields.get("game_rules").trim().split(/\n/).filter(Boolean).map(line => {
         const [host, port, target, ...extra] = line.trim().split(/\s+/);
         if (extra.length) throw Error("هر مسیر UDP باید در یک سطر جدا باشد.");
@@ -2650,7 +2676,64 @@ async function copyDNSActivation(customer) {
   }
 }
 
-const dnsOpLabels = {packages:"تغییر بسته‌های فعال", save:"ثبت یا تمدید", toggle:"تغییر وضعیت", delete:"حذف مشترک", revoke:"ابطال لینک",
+const dnsCustomForm = $("#dns-custom-form");
+
+function siteReport(report) {
+  function probe(value) {
+    if (!value) return "—";
+    const states = {upstream:"DNS یا اتصال مقصد برقرار نشد", tls:"اتصال TLS کامل نشد", certificate:"گواهی معتبر نبود", http:"پاسخ HTTP دریافت نشد"};
+    return (value.status ? "HTTP " + value.status : states[value.stage]) + " · " + value.ms + " ms";
+  }
+  const action = report.applied ? "قاعده خودکار منتشر شد." : report.routed ? "عبور از دروازه فعال است." :
+    report.suggested ? "مسیر Paqet موفق بود. می‌توانید این دامنه را به مسیر سفارشی اضافه کنید." : "";
+  return [report.host, "مستقیم: " + probe(report.direct), "Paqet: " + probe(report.tunnel), action,
+    report.udp_ports.length ? "پورت UDP تنظیم‌شده: " + report.udp_ports.join("، ") : ""].filter(Boolean).join(" · ");
+}
+
+function renderDNSCustom(data) {
+  const {settings, ops} = data;
+  dnsCustomForm.querySelector('[value="site-save"]').disabled = !settings.custom_https || Boolean(ops?.replica);
+  const items = $("#dns-custom-list");
+  items.replaceChildren();
+  for (const [pkg, route, match, host] of ops?.policy || []) {
+    if (pkg !== "custom") continue;
+    const row = listEntry(items, host, (match === "suffix" ? "دامنه و زیردامنه‌ها" : "فقط همین نام") +
+      " · " + (route === "route" ? "دروازهٔ HTTPS" : "DNS عادی"));
+    if (!settings.custom_https || ops.replica) continue;
+    listButton(row, "ویرایش", () => {
+      dnsCustomForm.elements.host.value = host;
+      dnsCustomForm.elements.route.value = route;
+      dnsCustomForm.elements.match.value = match;
+      dnsCustomForm.elements.host.focus();
+    });
+    listButton(row, "حذف", async () => {
+      if (!await confirmAction("قاعدهٔ این دامنه حذف شود؟", {ok:"حذف", danger:true})) return;
+      try { renderGamingDNS(await api("gaming-dns", {action:"site-remove", host, match})); }
+      catch (error) { showError("#dns-custom-result", error.message); }
+    });
+  }
+  for (const report of data.site_checks || []) listEntry(items, "آخرین آزمون", siteReport(report));
+}
+
+dnsCustomForm.onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  if (!button) return;
+  const {host, match, route} = dnsCustomForm.elements;
+  button.disabled = true;
+  showError("#dns-custom-result");
+  try {
+    const report = await api("gaming-dns", {action:button.value, host:host.value.trim(), match:match.value, route:route.value});
+    if (button.value === "diagnose-site") showError("#dns-custom-result", siteReport(report));
+    else {
+      renderGamingDNS(report);
+      showError("#dns-custom-result", "قاعده ذخیره شد.");
+    }
+  } catch (error) { showError("#dns-custom-result", error.message); }
+  finally { button.disabled = false; }
+};
+
+const dnsOpLabels = {"policy-website":"قاعدهٔ سایت سفارشی", "policy-auto-website":"اصلاح خودکار مسیر سایت",packages:"تغییر بسته‌های فعال", save:"ثبت یا تمدید", toggle:"تغییر وضعیت", delete:"حذف مشترک", revoke:"ابطال لینک",
   "policy-save":"انتشار قواعد", "policy-rollback":"بازگردانی قواعد", "node-key":"صدور کلید نود",
   "node-pair":"اتصال نود", "node-stop":"توقف همگام‌سازی", sync:"همگام‌سازی", restore:"بازیابی اطلاعات", enroll:"ثبت IP"};
 function renderDNSOps(data, reset) {

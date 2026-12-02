@@ -6,7 +6,7 @@ import secrets
 
 MAGIC = b"PD1"
 PING, LOOKUP, TLS = b"P", b"D", b"T"
-GAME, GAME_ROUTES = b"G", b"R"
+GAME, GAME_ROUTES, MANAGED_TLS, MANAGED_CAPS = b"G", b"R", b"M", b"C"
 FAIL, OK = b"\x00", b"\x01"
 ERRORS = (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError)
 
@@ -41,7 +41,7 @@ async def accept(reader, writer, key):
     await writer.drain()
     mode = await reader.readexactly(1)
     tag = await reader.readexactly(32)
-    if mode not in (PING, LOOKUP, TLS, GAME, GAME_ROUTES) or not hmac.compare_digest(tag, signature(key, b"entry" + nonce + mode)):
+    if mode not in (PING, LOOKUP, TLS, GAME, GAME_ROUTES, MANAGED_TLS, MANAGED_CAPS) or not hmac.compare_digest(tag, signature(key, b"entry" + nonce + mode)):
         raise ValueError("peer rejected")
     return nonce + mode, mode
 
@@ -71,8 +71,8 @@ async def request(port, key, mode, payload=None):
         writer.close()
 
 
-async def open_tls(port, key, hello):
-    reader, writer, context = await connect(port, key, TLS)
+async def open_tls(port, key, hello, *, managed=False):
+    reader, writer, context = await connect(port, key, MANAGED_TLS if managed else TLS)
     try:
         await send_frame(writer, key, b"hello" + context, hello)
         if await read_frame(reader, key, b"reply" + context, 1) != OK:

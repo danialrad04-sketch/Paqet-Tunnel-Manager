@@ -50,7 +50,7 @@ def policy_text(text, normalize):
         if not line.strip():
             continue
         parts = line.lower().split()
-        if len(parts) != 4 or parts[0] not in SERVICES or parts[1] not in ("route", "direct") or parts[2] not in ("exact", "suffix"):
+        if len(parts) != 4 or (parts[0] not in SERVICES and parts[0] != "custom") or parts[1] not in ("route", "direct") or parts[2] not in ("exact", "suffix"):
             raise p.Problem("هر سطر باید شامل شناسهٔ بسته، route/direct، exact/suffix و دامنه باشد.")
         package, action, match, domain = parts
         domain = normalize(domain)
@@ -68,12 +68,51 @@ class DNSOperations:
         return {"services": self.state["settings"]["services"], **{key: self.state.get(key, default) for key, default in
                 (("customers", {}), ("policy", []), ("revision", 0), ("acceptance", []))}}
 
+    def matching_policy(self, host, settings):
+        for package, action, match, domain in self.state.get("policy", []):
+            active = settings.get("custom_https") if package == "custom" else package in settings["services"]
+            if active and (host == domain or match == "suffix" and host.endswith("." + domain)):
+                return package, action
+        return None
+
     def allow(self, host, settings):
         from gaming_dns import approved_host
-        for package, action, match, domain in self.state.get("policy", []):
-            if package in settings["services"] and (host == domain or match == "suffix" and host.endswith("." + domain)):
-                return action == "route"
+        if rule := self.matching_policy(host, settings):
+            return rule[1] == "route"
         return approved_host(host, settings["services"])
+
+    async def write_policy(self, rules, kind, *, services=None, detail=None):
+        state = self.state
+        active = state["settings"]["services"]
+        revision = state.get("revision", 0) + 1
+        previous = {"previous_policy": state.get("policy", []), "previous_services": active}
+        if kind == "policy-auto-website":
+            self.commit({**state, **previous, "policy": rules, "revision": revision, "audit": event(state, kind, detail)})
+            return
+        await self.apply_snapshot({**self.snapshot(), "policy": rules,
+                                   "services": active if services is None else services,
+                                   "revision": revision}, kind, previous, detail=detail)
+
+    async def change_site(self, data):
+        async with self.lock:
+            self.require_custom_sites()
+            host = self.activation_domain(data.get("host"))
+            match = data.get("match", "exact")
+            action = data.get("route", "route")
+            if match not in ("exact", "suffix") or action not in ("route", "direct"):
+                raise p.Problem("نوع دامنه یا مسیر معتبر نیست.")
+            current = self.state.get("policy", [])
+            existing = next((row for row in current if row[2:] == [match, host]), None)
+            remove = data.get("action") == "site-remove"
+            if existing and existing[0] != "custom":
+                raise p.Problem("این دامنه در قواعد یک بسته ثبت شده است. آن قاعده را در بخش قواعد دامنه ویرایش کنید.")
+            rules = [row for row in current if row != existing]
+            if not remove:
+                rules.append(["custom", action, match, host])
+            rules = policy_text("\n".join(" ".join(row) for row in rules), self.activation_domain)
+            if rules != current:
+                await self.write_policy(rules, "policy-website", detail=host)
+            return await self.view()
 
     def import_snapshot(self, snapshot):
         if not isinstance(snapshot, dict) or set(snapshot) != {"customers", "policy", "revision", "acceptance", "services"}:
@@ -103,14 +142,14 @@ class DNSOperations:
             raise p.Problem("محتوای نسخه قابل بازیابی نیست.") from error
         return {**snapshot, "policy": rules}
 
-    async def apply_snapshot(self, snapshot, kind, extra=None):
+    async def apply_snapshot(self, snapshot, kind, extra=None, *, detail=None):
         fields = snapshot.copy()
         services = fields.pop("services")
         previous = self.state["settings"]
         settings = {**previous, "services": services}
         if settings["enabled"] and settings.get("mode") == "entry" and services != previous["services"]:
             await self.check_entry_settings(settings, previous)
-        rebind = settings["enabled"] and settings.get("mode") != "origin" and bool(services) != bool(previous["services"])
+        rebind = settings["enabled"] and settings.get("mode") != "origin" and not previous.get("custom_https") and bool(services) != bool(previous["services"])
         if rebind:
             self.close_listeners()
             await asyncio.sleep(0)
@@ -118,7 +157,8 @@ class DNSOperations:
             if rebind:
                 self.listeners = await self.bind(settings)
             self.commit({**self.state, **fields, **(extra or {}), "settings": settings,
-                         "audit": event(self.state, kind, str(fields["revision"]) if kind.startswith("policy-") else str(len(fields["customers"])))})
+                         "audit": event(self.state, kind, detail if detail is not None else
+                                        (str(fields["revision"]) if kind.startswith("policy-") else str(len(fields["customers"]))))})
         except (OSError, p.Problem):
             if rebind:
                 self.close_listeners()
@@ -178,8 +218,7 @@ class DNSOperations:
                 if op == "policy-preview":
                     return {"added": [r for r in rules if r not in current], "removed": [r for r in current if r not in rules]}
                 packages = state.get("previous_services", state["settings"]["services"]) if op == "policy-rollback" else state["settings"]["services"]
-                await self.apply_snapshot({**self.snapshot(), "policy": rules, "services": packages, "revision": revision + 1},
-                                          op, {"previous_policy": current, "previous_services": state["settings"]["services"]})
+                await self.write_policy(rules, op, services=packages)
             elif op == "evidence":
                 service, stage, device, network = (data.get(key) for key in ("service", "stage", "device", "network"))
                 if service not in SERVICES or stage not in ("login", "shop", "download", "match", "voice") or not all(

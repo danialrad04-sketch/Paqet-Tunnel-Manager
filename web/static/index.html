@@ -254,6 +254,7 @@
               <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
               <fieldset class="dns-presets wide">
                 <legend>بسته‌های عبوری از دروازهٔ HTTPS</legend>
+                <small class="muted">هر بسته دامنه‌های مشخص وب و حساب را پوشش می‌دهد. مسیر UDP بازی و صدا جدا تنظیم می‌شود.</small>
                 <div class="dns-catalog-tools">
                   <div class="dns-catalog-tabs" aria-label="گروه بسته‌ها"><button class="btn outline sm" type="button" data-dns-catalog="games" aria-pressed="true">بازی‌ها</button><button class="btn outline sm" type="button" data-dns-catalog="web" aria-pressed="false">سایت‌ها و سرویس‌ها</button></div>
                   <small id="dns-selection-count" class="muted"></small>
@@ -262,6 +263,12 @@
                 </div>
                 <div id="dns-presets"></div><p class="muted" id="dns-catalog-empty" hidden>بسته‌ای با این جست‌وجو پیدا نشد.</p>
               </fieldset>
+              <label class="route-check wide"><input name="custom_https" type="checkbox"> مسیر HTTPS سفارشی</label>
+              <p class="muted wide" id="dns-custom-mode">برای سایت‌های دستی در حالت Paqet، این گزینه را روی ورودی و تمام گیرنده‌های مورد استفاده فعال کنید.</p>
+              <label class="field wide" id="dns-watch-sites" hidden>دامنه‌های مجاز برای اصلاح خودکار
+                <textarea name="watch_sites" dir="ltr" rows="3" placeholder="site.example.org"></textarea>
+                <small class="muted">حداکثر ۲۴ دامنهٔ دقیق، هرکدام در یک سطر. برای جلوگیری از افزودن دوبارهٔ یک دامنه، آن را از این فهرست بردارید یا برایش قاعدهٔ «DNS عادی» ذخیره کنید.</small>
+              </label>
               <details class="advanced wide dns-client-only"><summary>ثبت خودکار IP مشتری و گزارش فعالیت<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid">
                 <label class="field wide">دامنهٔ ثبت IP مشتری<input name="activation_domain" dir="ltr" placeholder="activate.example.com"><small class="muted">در آروان رکورد A همین زیردامنه را غیرابری کنید تا پنل IP واقعی مشتری را ببیند. TCP ۸۴۴۷ برای لینک و TCP ۸۰ برای صدور گواهی لازم است.</small></label>
                 <button type="button" class="btn outline sm wide" id="dns-certificate">گرفتن یا بررسی گواهی</button>
@@ -295,6 +302,19 @@
             </article>
           </div>
         </div>
+        <article class="card dns-client-only" id="dns-custom-card">
+          <div class="card-head"><div><h2>مسیر سایت‌های سفارشی</h2><p class="muted">دامنه را ثبت کنید یا نتیجهٔ HTTPS مستقیم و Paqet را پیش از اعمال مسیر ببینید.</p></div></div>
+          <div class="card-body">
+            <form id="dns-custom-form" class="form-grid">
+              <label class="field">دامنه<input name="host" required maxlength="253" dir="ltr" placeholder="site.example.org"></label>
+              <label class="field">محدوده<select name="match"><option value="exact">فقط همین نام</option><option value="suffix">دامنه و زیردامنه‌ها</option></select></label>
+              <label class="field">مسیر<select name="route"><option value="route">دروازهٔ HTTPS</option><option value="direct">DNS عادی</option></select></label>
+              <div class="inventory-actions"><button type="submit" class="btn primary" value="site-save">ذخیرهٔ مسیر</button><button type="submit" class="btn outline" value="diagnose-site">مقایسهٔ مسیرها</button></div>
+              <p class="route-result wide" id="dns-custom-result" role="status" hidden></p>
+            </form>
+            <ul id="dns-custom-list" class="admin-list"></ul>
+          </div>
+        </article>
         <article class="card">
           <div class="card-head"><div><h2>کنترل کیفیت و عملیات DNS</h2><p id="dns-ops-status" role="status" class="muted"></p></div></div>
           <div class="card-body form-grid" id="dns-ops">

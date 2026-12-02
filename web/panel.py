@@ -1195,6 +1195,10 @@ class Panel(BaseHTTPRequestHandler):
                     result = service.call("certificate", data.get("domain"))
                 elif action == "activation-check":
                     result = service.call("activation_check", data.get("domain"), data.get("address"))
+                elif action in ("site-save", "site-remove"):
+                    result = service.call("change_site", data)
+                elif action == "diagnose-site":
+                    result = service.call("diagnose_site", data.get("host"))
                 elif action == "test-site":
                     result = service.call("test_site", data.get("host"))
                 elif action == "activation-link":

@@ -89,21 +89,35 @@ class GameIngress(asyncio.DatagramProtocol):
         else:
             queue.put_nowait(data)
 
+    async def connect(self, route):
+        reader, writer, ctx = await dns_link.connect(route["link_port"], route["key"], dns_link.GAME)
+        try:
+            await dns_link.send_frame(writer, route["key"], b"game" + ctx, self.rule["host"].encode())
+            if await dns_link.read_frame(reader, route["key"], b"reply" + ctx, 1) != dns_link.OK:
+                raise dns_link.DestinationUnavailable("game disabled on origin")
+            return reader, writer
+        except (Exception, asyncio.CancelledError):
+            writer.close()
+            raise
+
     async def session(self, client, profile, queue):
         writer = None
         stats = self.service.game_stats
         try:
-            for _, route in self.service.ordered_entry_routes(self.settings, "game"):
+            routes = self.service.ordered_entry_routes(self.settings, "game")
+            timeout = 2 if len(routes) > 1 else 4
+            for name, route in routes:
+                started = self.service.loop.time()
                 try:
-                    reader, writer, ctx = await asyncio.wait_for(dns_link.connect(route["link_port"], route["key"], dns_link.GAME), 4)
-                    await asyncio.wait_for(dns_link.send_frame(writer, route["key"], b"game" + ctx, self.rule["host"].encode()), 3)
-                    if await asyncio.wait_for(dns_link.read_frame(reader, route["key"], b"reply" + ctx, 1), 3) != dns_link.OK:
-                        raise ValueError("game disabled on origin")
-                    break
+                    reader, writer = await asyncio.wait_for(self.connect(route), timeout)
+                except dns_link.DestinationUnavailable:
+                    self.service.record_route("game", name, started, False)
+                    continue
                 except dns_link.ERRORS:
-                    if writer:
-                        writer.close()
-                    writer = None
+                    self.service.record_route("game", name, started, False, cooldown=True)
+                    continue
+                self.service.record_route("game", name, started, True)
+                break
             if not writer:
                 stats["failed"] += 1
                 return

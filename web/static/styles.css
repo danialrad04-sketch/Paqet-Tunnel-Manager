@@ -787,6 +787,8 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 .dns-catalog-options{display:flex;gap:7px;flex-wrap:wrap}
 #dns-site-form button{align-self:end;justify-self:start}
 #dns-presets label{display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--radius-sm)}
+#dns-presets label a{font-size:11px;text-decoration:underline;color:var(--muted)}
+#dns-custom-list li{flex-wrap:wrap;overflow-wrap:anywhere}
 #dns-presets label:has(input:checked){color:var(--accent);background:var(--accent-soft);border-color:var(--accent-line)}
 #dns-customers li,#dns-activity li{flex-wrap:wrap}
 .dns-performance{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}

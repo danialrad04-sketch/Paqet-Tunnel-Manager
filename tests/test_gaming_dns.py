@@ -212,21 +212,28 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(destination.close)
 
         async def dial(host, settings):
-            self.assertEqual(host, "id.playstation.com")
+            self.assertIn(host, ("id.playstation.com", "custom.example.org"))
             return await asyncio.open_connection(address, destination.sockets[0].getsockname()[1])
 
+        def hello(host):
+            incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+            client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname=host)
+            with self.assertRaises(ssl.SSLWantReadError):
+                client.do_handshake()
+            return outgoing.read()
+
         outside.dial_destination = dial
-        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
-        client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="id.playstation.com")
-        with self.assertRaises(ssl.SSLWantReadError):
-            client.do_handshake()
-        reader, writer = await asyncio.wait_for(gaming.dns_link.open_tls(port, pair_key, outgoing.read()), 2)
-        try:
-            writer.write_eof()
-            self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"id.playstation.com")
-        finally:
-            writer.close()
-            await writer.wait_closed()
+        with self.assertRaises(gaming.dns_link.DestinationUnavailable):
+            await gaming.dns_link.open_tls(port, pair_key, hello("custom.example.org"), managed=True)
+        outside.state["settings"]["custom_https"] = True
+        for host, managed in (("id.playstation.com", False), ("custom.example.org", True)):
+            reader, writer = await asyncio.wait_for(gaming.dns_link.open_tls(port, pair_key, hello(host), managed=managed), 2)
+            try:
+                writer.write_eof()
+                self.assertEqual(await asyncio.wait_for(reader.read(), 2), host.encode("ascii"))
+            finally:
+                writer.close()
+                await writer.wait_closed()
 
     async def test_activation_replaces_only_the_self_registered_address(self):
         service = self.service

@@ -46,6 +46,39 @@ GROUPS = {
         "thatskygame": ("Sky · thatgamecompany", ("thatskygame.com", "thatgamecompany.com")),
         "netease": ("NetEase Games", ("neteasegames.com",)),
     }),
+    "online": ("بازی‌های آنلاین و سرویس‌های ناشر", {
+        "cod-mobile": ("Call of Duty Mobile · CODM · کالاف موبایل", ("www.callofduty.com", "profile.callofduty.com", "support.activision.com")),
+        "mobile-legends": ("Mobile Legends · Bang Bang · موبایل لجندز", ("www.mobilelegends.com",)),
+        "blood-strike": ("Blood Strike · بلاد استرایک", ("www.blood-strike.com",)),
+        "delta-force": ("Delta Force · دلتا فورس", ("www.playdeltaforce.com", "account.levelinfinite.com")),
+        "arena-breakout": ("Arena Breakout · Infinite", ("www.arenabreakout.com", "www.arenabreakoutinfinite.com", "account.levelinfinite.com")),
+        "wuthering-waves": ("Wuthering Waves · Kuro Games", ("wutheringwaves.kurogames.com",)),
+        "marvel-rivals": ("Marvel Rivals · مارول رایولز", ("www.marvelrivals.com",)),
+        "helldivers": ("Helldivers 2 · Arrowhead", ("www.arrowheadgamestudios.com",)),
+        "tarkov": ("Escape from Tarkov · Arena", ("www.escapefromtarkov.com", "arena.tarkov.com")),
+        "dayz": ("DayZ · Arma · Bohemia", ("dayz.com", "www.bohemia.net", "account.bistudio.com")),
+        "rust": ("Rust · Facepunch", ("rust.facepunch.com",)),
+        "dead-by-daylight": ("Dead by Daylight · Behaviour", ("deadbydaylight.com", "account.bhvr.com")),
+        "sea-of-thieves": ("Sea of Thieves · Rare", ("www.seaofthieves.com",)),
+        "forza": ("Forza Horizon · Motorsport", ("forza.net",)),
+        "nba2k": ("NBA 2K · WWE 2K", ("nba.2k.com", "wwe.2k.com", "accounts.2k.com")),
+        "efootball": ("eFootball · Konami · ای‌فوتبال", ("www.konami.com", "my.konami.net")),
+        "genshin-platform": ("Zenless Zone Zero · HoYoPlay", ("zenless.hoyoverse.com", "hoyoplay.hoyoverse.com", "account.hoyoverse.com")),
+        "roblox-studio": ("Roblox Studio · Creator Hub", ("create.roblox.com", "apis.roblox.com")),
+        "runescape": ("RuneScape · Old School · Jagex", ("www.runescape.com", "oldschool.runescape.com", "account.jagex.com")),
+        "guild-wars": ("Guild Wars 2 · ArenaNet", ("www.guildwars2.com", "account.arena.net")),
+        "elder-scrolls-online": ("The Elder Scrolls Online · ESO", ("www.elderscrollsonline.com", "account.elderscrollsonline.com")),
+        "black-desert": ("Black Desert · Pearl Abyss", ("www.naeu.playblackdesert.com", "account.pearlabyss.com")),
+        "albion": ("Albion Online · Sandbox Interactive", ("albiononline.com",)),
+        "lost-ark": ("Lost Ark · Amazon Games", ("www.playlostark.com", "www.amazongames.com")),
+        "eve": ("EVE Online · CCP", ("www.eveonline.com", "login.eveonline.com")),
+        "crossout": ("Crossout · War Thunder · Gaijin", ("crossout.net", "warthunder.com", "login.gaijin.net")),
+        "palworld": ("Palworld · Pocketpair", ("www.pocketpair.jp",)),
+        "star-citizen": ("Star Citizen · Roberts Space Industries", ("robertsspaceindustries.com",)),
+        "stumble-guys": ("Stumble Guys · Scopely", ("www.stumbleguys.com",)),
+        "pokemon": ("Pokémon GO · Pokémon UNITE", ("pokemongolive.com", "unite.pokemon.com", "club.pokemon.com")),
+        "geometry-dash": ("Geometry Dash · RobTop", ("www.robtopgames.com",)),
+    }),
     "web": ("سایت‌ها و سرویس‌های دیگر", {
         "discord": ("Discord", ("discord.com", "discord.gg", "discordapp.com", "discordapp.net")),
         "twitch": ("Twitch", ("twitch.tv", "ttvnw.net")),
@@ -64,6 +97,16 @@ GROUPS = {
 SERVICES = {key: value for _, packages in GROUPS.values() for key, value in packages.items()}
 
 
+EXACT_SERVICES = frozenset(GROUPS["online"][1])
+SUPPORT = {
+    "steam": "https://help.steampowered.com/en/faqs/view/2EA8-4D75-DA21-31EB",
+    "riot": "https://support.riotgames.com/en-us/valorant/support-tools/how-to-set-up-port-forwarding/",
+    "battle": "https://support.activision.com/articles/ports-used-for-call-of-duty-games/",
+    "epic": "https://www.epicgames.com/help/c-37599050/c-42869540/que-puertos-requiere-rocket-league-a11689647",
+}
+
+
 def catalog():
-    return [{"id": key, "label": label, "domains": list(domains), "group": group}
+    return [{"id": key, "label": label, "domains": list(domains), "group": group,
+             "exact": key in EXACT_SERVICES, "support": SUPPORT.get(key)}
             for group, (_, packages) in GROUPS.items() for key, (label, domains) in packages.items()]

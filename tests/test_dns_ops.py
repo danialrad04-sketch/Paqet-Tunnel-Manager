@@ -86,6 +86,24 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
             client.setblocking(False)
             await self.loop.sock_sendto(client, b"voice", ingress.get_extra_info("sockname"))
             self.assertEqual(await asyncio.wait_for(self.loop.sock_recv(client, 100), 2), b"voice")
+            unavailable = asyncio.Event()
+            async def no_receiver(reader, writer):
+                await unavailable.wait()
+                writer.close()
+                await writer.wait_closed()
+
+            primary = await asyncio.start_server(no_receiver, "127.0.0.1", 0)
+            self.addCleanup(primary.close)
+            self.addCleanup(unavailable.set)
+            settings = entry.state["settings"]
+            settings["backup"] = {"link_port": settings["link_port"], "key": settings["key"]}
+            settings["link_port"] = primary.sockets[0].getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as another:
+                another.setblocking(False)
+                await self.loop.sock_sendto(another, b"failover", ingress.get_extra_info("sockname"))
+                self.assertEqual(await asyncio.wait_for(self.loop.sock_recv(another, 100), 3), b"failover")
+            self.assertEqual(entry.last_route["game"], "backup")
+            self.assertEqual(entry.ordered_entry_routes(settings, "game")[0][0], "backup")
             await entry.customer(dict(action="toggle", id=self.key))
             await self.loop.sock_sendto(client, b"revoked", ingress.get_extra_info("sockname"))
             with self.assertRaises(asyncio.TimeoutError):
@@ -176,3 +194,41 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
         await service.customer({"action": "revoke", "id": self.key})
         self.assertIn(b"403 Forbidden", await exchange(request))
         self.assertNotIn(urls["doh"].encode(), await exchange(f"GET {path} HTTP/1.1\r\n\r\n".encode()))
+
+    async def test_custom_rule_and_watch_repair(self):
+        from unittest.mock import AsyncMock, patch
+
+        service = self.service
+        service.demo = False
+        service.state["settings"].update(mode="entry", link_port=30000, custom_https=True, watch_sites=["blocked.example.org", "keep.example.org"])
+        await service.change_site({"action": "site-save", "host": "keep.example.org", "route": "direct"})
+        async def probe(host, settings, **kwargs):
+            via_tunnel = settings["mode"] == "entry"
+            return {"status": 200 if via_tunnel else 451, "stage": "http", "ms": 5}
+
+        with patch.object(service, "probe_site", AsyncMock(side_effect=probe)):
+            service.watch_site("blocked.example.org", service.state["settings"])
+            await service.site_tasks["blocked.example.org"]
+            self.assertTrue(service.allow("blocked.example.org", service.state["settings"]))
+            self.assertFalse(service.allow("sub.blocked.example.org", service.state["settings"]))
+            self.assertFalse((await service.diagnose_site("keep.example.org", repair=True))["applied"])
+            self.assertFalse((await service.diagnose_site("unwatched.example.org", repair=True))["applied"])
+        self.assertIn("policy-auto-website", [row["action"] for row in service.state["audit"]])
+        await service.operation({"action": "policy-rollback", "revision": service.state["revision"]})
+        self.assertFalse(service.allow("blocked.example.org", service.state["settings"]))
+
+    async def test_catalog_exact_hosts_and_managed_capability(self):
+        import dns_link
+
+        service = self.service
+        self.assertTrue(gaming.approved_host("www.marvelrivals.com", ["marvel-rivals"]))
+        self.assertFalse(gaming.approved_host("udp.www.marvelrivals.com", ["marvel-rivals"]))
+        key = "a" * 64
+        settings = service.state["settings"]
+        settings.update(mode="origin", key=key)
+        listener = await asyncio.start_server(service.origin, "127.0.0.1", 0)
+        self.addCleanup(listener.close)
+        port = listener.sockets[0].getsockname()[1]
+        self.assertEqual(await dns_link.request(port, key, dns_link.MANAGED_CAPS), dns_link.FAIL)
+        settings["custom_https"] = True
+        self.assertEqual(await dns_link.request(port, key, dns_link.MANAGED_CAPS), dns_link.OK)
