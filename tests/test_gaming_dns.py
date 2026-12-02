@@ -55,7 +55,10 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
             "test": {"label": "Test", "addresses": [address], "expires": 4_000_000_000, "enabled": True}}})
         await service.start()
         self.addCleanup(service.close_listeners)
-        self.assertTrue((await service.view())["online"])
+        health = (await service.view())["health"]
+        listeners = {(item["protocol"], item["port"]): item["ready"] for item in health["listeners"]}
+        self.assertEqual(listeners, {("udp", service.dns_port): True, ("tcp", service.dns_port): True,
+                                     ("tcp", service.tls_port): True})
         query = dns.message.make_query("id.playstation.com", "A")
         payload = query.to_wire()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:

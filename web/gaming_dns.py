@@ -226,6 +226,9 @@ class GamingDNS(dns_ops.DNSOperations):
         self.last_error = ""
         self.work = 0
         self.counts = Counter()
+        self.response_codes = Counter()
+        self.response_times = deque(maxlen=256)
+        self.last_check = None
         self.tokens = {}
         self.cache = ResolverCache(loop.time)
         self.game_stats = Counter()
@@ -427,6 +430,7 @@ class GamingDNS(dns_ops.DNSOperations):
             self.local_addresses = set(addresses)
             if previous != choice:
                 self.site_checks.clear()
+                self.last_check = None
                 self.cache.clear()
                 self.route_health.clear()
                 self.last_route.clear()
@@ -550,6 +554,41 @@ class GamingDNS(dns_ops.DNSOperations):
                 self.tokens.pop(key, None)
         return await self.view()
 
+    def listener_status(self, settings):
+        if not settings["enabled"]:
+            return []
+        if settings.get("mode") == "origin":
+            expected = [("origin", "tcp", "127.0.0.1", settings["origin_port"])]
+        else:
+            host = settings["bind"]
+            expected = [("dns", protocol, host, self.dns_port) for protocol in ("udp", "tcp")]
+            expected.extend(("game", "udp", host, rule["port"]) for rule in settings.get("game_rules", []))
+            if settings["services"] or settings.get("custom_https"):
+                expected.append(("gateway", "tcp", host, self.tls_port))
+            if settings.get("activation_domain"):
+                expected.append(("portal", "tcp", host, dns_activation.PORT))
+        actual = set()
+        for listener in self.listeners:
+            if isinstance(listener, asyncio.Server):
+                if listener.is_serving():
+                    actual.update(("tcp", *sock.getsockname()[:2]) for sock in listener.sockets)
+            elif not listener.is_closing():
+                actual.add(("udp", *listener.get_extra_info("sockname")[:2]))
+        return [{"kind": kind, "protocol": protocol, "host": host, "port": port,
+                 "ready": self.demo or (protocol, host, port) in actual}
+                for kind, protocol, host, port in expected]
+
+    def record_response(self, code, started):
+        self.response_codes[code] += 1
+        self.response_times.append(round((self.loop.time() - started) * 1000, 1))
+
+    def response_status(self):
+        samples = sorted(self.response_times)
+        return {"total": sum(self.response_codes.values()),
+                "errors": sum(count for code, count in self.response_codes.items()
+                              if code not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN)),
+                "p95_ms": samples[(95 * len(samples) + 99) // 100 - 1] if samples else None}
+
     async def view(self):
         now = time.time()
         rows = [{"id": key, **{name: value for name, value in row.items() if name not in ("activation_key", "doh_key")},
@@ -559,14 +598,16 @@ class GamingDNS(dns_ops.DNSOperations):
         if settings.get("backup"):
             settings["backup"] = {key: value for key, value in settings["backup"].items() if key != "key"}
         alerts = [self.sync_error] if self.sync_error else []
-        if settings["enabled"] and not self.listeners and not self.demo:
+        listeners = self.listener_status(settings)
+        online = bool(self.listeners) and all(listener["ready"] for listener in listeners)
+        if settings["enabled"] and not online and not self.demo:
             alerts.append("شنوندهٔ DNS متوقف است.")
         expiring = sum(1 for row in rows if row["enabled"] and now < row["expires"] <= now + 3 * 86400)
         if expiring:
             alerts.append(f"{expiring} اشتراک در سه روز آینده منقضی می‌شود.")
         if settings.get("activation_domain") and not self.demo and acme.inspect(settings["activation_domain"])["status"] != "ready":
             alerts.append("گواهی دامنهٔ ثبت مشترک آماده نیست.")
-        return {"settings": settings, "online": bool(self.listeners), "demo": self.demo,
+        return {"settings": settings, "online": online, "demo": self.demo,
                 "services": catalog(), "groups": {key: title for key, (title, _) in GROUPS.items()},
                 "error": self.last_error, "customers": rows, "plans": PLANS,
                 "activation": self.activation_base(), "certificate_job": self.certificate_job,
@@ -576,6 +617,8 @@ class GamingDNS(dns_ops.DNSOperations):
                         "replica": (self.state.get("replica") or {}).get("domain"), "sync": self.sync_time,
                         "alert": " · ".join(alerts)},
                 "cache": self.cache.view(), "routing": self.routing_view(),
+                "health": {"listeners": listeners, "dns": self.response_status(),
+                           "expiring": expiring, "last_check": self.last_check},
                 "site_checks": [{key: value for key, value in item.items() if key != "retry"}
                                 for item in reversed(self.site_checks.values())],
                 "activity": [item for item in reversed(self.recent) if item["time"] >= now - 3600][:50]}
@@ -911,6 +954,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 packet = reply.to_wire(max_size=limit)
             self.counts[profile] += 1
             code = reply.rcode()
+            self.record_response(code, start)
             self.record(profile, name, route, code == dns.rcode.NOERROR, start, rcode=dns.rcode.to_text(code))
             return packet
         except (ValueError, dns.exception.DNSException, UnicodeError):
@@ -1173,8 +1217,10 @@ class GamingDNS(dns_ops.DNSOperations):
             elif operation == dns_link.LOOKUP:
                 packet = await asyncio.wait_for(dns_link.read_frame(reader, key, b"query" + context, MAX_PACKET), 3)
                 query = parse_query(packet)
+                started = self.loop.time()
                 reply = await self.resolver(query, settings["upstream"])
                 await dns_link.send_frame(writer, key, response_context, reply.to_wire() if reply else b"")
+                self.record_response(reply.rcode() if reply else dns.rcode.SERVFAIL, started)
             else:
                 packet = await asyncio.wait_for(dns_link.read_frame(reader, key, b"hello" + context, 65535), 4)
                 buffered = asyncio.StreamReader()
@@ -1274,8 +1320,15 @@ class GamingDNS(dns_ops.DNSOperations):
 
         async def resolution():
             start = self.loop.time()
-            ok = self.demo or bool(await self.resolver(dns.message.make_query("example.org", "A"), primary,
-                                                      use_cache=False, entry=entry))
+            ok = self.demo
+            if not ok:
+                reply = await self.resolver(dns.message.make_query("example.org", "A"), primary,
+                                            use_cache=False, entry=entry)
+                if reply and reply.rcode() == dns.rcode.NOERROR:
+                    try:
+                        ok = reply.resolve_chaining().answer is not None
+                    except dns.exception.DNSException:
+                        ok = False
             return ok, round((self.loop.time() - start) * 1000)
 
         async def link(name, peer):
@@ -1290,7 +1343,12 @@ class GamingDNS(dns_ops.DNSOperations):
             asyncio.to_thread(self.host_addresses), resolution(), *(link(name, peer) for name, peer in peers))
         first = next((item for item in tests if item["ok"]), None)
         link_ok = bool(first) if entry else None
-        return {"addresses": addresses, "upstream": dns_ok, "ms": dns_ms, "link": link_ok,
-                "online": bool(self.listeners), "error": self.last_error,
+        listeners = self.listener_status(settings)
+        report = {"addresses": addresses, "upstream": dns_ok, "ms": dns_ms, "link": link_ok, "checked_at": time.time(),
+                  "listeners": listeners,
+                "online": bool(self.listeners) and all(listener["ready"] for listener in listeners), "error": self.last_error,
                 "link_ms": first["ms"] if first else None, "link_tests": tests,
                 "missing": first["missing"] if first else []}
+        if settings is self.state["settings"]:
+            self.last_check = report
+        return report

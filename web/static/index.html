@@ -204,104 +204,58 @@
 
       <section id="gaming-dns" class="page" hidden>
         <div class="page-head">
-          <div><h1>DNS گیمینگ</h1><p class="muted">راه‌اندازی DNS اختصاصی و مدیریت دسترسی هر مشتری</p></div>
-          <button type="button" class="btn outline" id="dns-check"><span data-icon="radar"></span>بررسی میزبان و بالادست</button>
+          <div><h1>DNS گیمینگ</h1><p class="muted">مدیریت سرویس، مشترکان و مسیر خروجی</p></div>
+          <button type="button" class="btn outline" data-dns-open="settings"><span data-icon="sliders"></span><span id="dns-settings-launch">راه‌اندازی سرویس</span></button>
         </div>
+        <nav class="dns-workspace-nav" aria-label="بخش‌های DNS گیمینگ">
+          <button type="button" class="btn" data-dns-tab="overview" aria-controls="dns-view-overview">نمای کلی</button>
+          <button type="button" class="btn" data-dns-tab="customers" aria-controls="dns-view-customers" hidden>مشترکان</button>
+          <button type="button" class="btn" data-dns-tab="domains" aria-controls="dns-view-domains">دامنه‌ها و مسیرها</button>
+          <button type="button" class="btn" data-dns-tab="diagnostics" aria-controls="dns-view-diagnostics">پایش و آزمون</button>
+          <button type="button" class="btn" data-dns-tab="recovery" aria-controls="dns-view-recovery">پشتیبان و بازیابی</button>
+          <button type="button" class="btn" data-dns-tab="settings" aria-controls="dns-view-settings">راه‌اندازی و تنظیمات</button>
+        </nav>
+        <p id="dns-error" class="error banner" role="alert" hidden></p>
+        <section class="dns-view" id="dns-view-overview" data-dns-view="overview" hidden>
         <div class="dns-banner card">
           <span class="tile-icon" data-icon="globe"></span>
           <div><strong id="dns-state">در حال دریافت وضعیت…</strong><p id="dns-endpoint" class="muted"></p></div>
           <span id="dns-count" class="badge neutral" hidden></span>
         </div>
-        <p id="dns-check-result" class="route-result" role="status" hidden></p>
-        <p id="dns-error" class="error banner" role="alert" hidden></p>
-        <article class="card">
-          <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">آمار کش، مسیر آخر و میانهٔ زمان پاسخ</p></div><div class="inventory-actions">
-            <button type="button" class="btn outline sm" id="dns-performance-refresh">تازه‌سازی</button>
-            <button type="button" class="btn ghost sm" id="dns-cache-clear">پاک کردن کش</button>
-          </div></div>
-          <div class="card-body dns-performance">
-            <dl class="dns-cache-stats" id="dns-cache-stats"></dl>
-            <ul class="admin-list" id="dns-route-stats"></ul>
-          </div>
-        </article>
-        <div class="dns-layout">
+          <dl class="dns-overview-metrics">
+            <div><dt>پاسخ‌های DNS</dt><dd id="dns-kpi-queries">—</dd><small>از شروع سرویس</small></div>
+            <div><dt>خطاهای پاسخ</dt><dd id="dns-kpi-errors">—</dd><small>از شروع سرویس</small></div>
+            <div><dt>تأخیر پاسخ</dt><dd id="dns-kpi-latency">—</dd><small>صدک ۹۵ نمونه‌های اخیر</small></div>
+            <div><dt>تمدید نزدیک</dt><dd id="dns-kpi-expiry">—</dd><small>اشتراک‌های فعال تا سه روز آینده</small></div>
+          </dl>
           <article class="card">
-            <div class="card-head"><div><h2>تنظیمات سرویس</h2><p class="muted" id="dns-mode-hint"></p></div></div>
-            <form id="dns-settings" class="card-body form-grid">
-              <label class="field wide">روش راه‌اندازی<select name="mode"><option value="direct">مستقیم روی همین میزبان</option><option value="origin">گیرندهٔ تونلی در خارج</option><option value="entry">ورودی ایران از طریق Paqet</option></select></label>
-              <label class="field dns-client-only">IPv4 رابط میزبان<input name="bind" list="dns-addresses" dir="ltr" placeholder="IPv4 محلی"><small class="muted">نشانی رابطی که سرویس روی آن گوش می‌دهد.</small></label>
-              <label class="field dns-client-only">IPv4 ورودی دوم (اختیاری)<input name="secondary" dir="ltr" placeholder="Secondary DNS"></label>
-              <details class="advanced wide"><summary>مسیر اختیاری UDP بازی و صدا</summary><div class="form-grid"><label class="field wide">دامنه، پورت و IP مقصد<textarea name="game_rules" dir="ltr" rows="3" placeholder="voice.example.com 30000 1.2.3.4"></textarea></label><p class="muted wide">روی گیرندهٔ خارج هر سه مقدار و روی ورودی ایران فقط دامنه و همان پورت را بنویسید. پورت UDP را روی ایران باز کنید. هر پورت یک مقصد ثابت دارد. برای سنجش RTT و افت بسته می‌توانید روی گیرنده به جای IP مقصد کلمهٔ echo بنویسید. برای بازی‌هایی مناسب است که سرور بازی یا صدایشان دامنه و پورت مشخص دارد.</p></div></details>
-              <datalist id="dns-addresses"></datalist>
-              <label class="field dns-client-only">IPv4 عمومی سرویس<input name="address" dir="ltr" placeholder="IPv4 مشتریان"><small class="muted">نشانی قابل دسترسی از دستگاه مشتری.</small></label>
-              <label class="field wide" id="dns-origin-port" hidden>پورت خصوصی گیرنده<input name="origin_port" type="number" min="1024" max="65535" value="24553" dir="ltr"></label>
-              <div id="dns-tunnel-fields" class="form-grid wide" hidden>
-                <label class="field wide">فایل اتصال DNS سرور خارج<input type="file" id="dns-peer-file" accept=".json,application/json"><small id="dns-peer-status" class="muted" role="status">فایل را از گیرندهٔ خارج بگیرید.</small></label>
-                <label class="field wide">تونل فعال Paqet<select name="tunnel"><option value="">فوروارد دستی موجود</option></select></label>
-                <label class="field wide" id="dns-link-port">پورت محلی فوروارد دستی<input name="link_port" type="number" min="1024" max="65535" dir="ltr" placeholder="24553"></label>
-                <small class="muted wide">در حالت خودکار، پنل یک فوروارد TCP محدود به loopback اضافه می‌کند. اضافه کردن قانون جدید، تونل منتخب را یک‌بار راه‌اندازی مجدد می‌کند.</small>
-                <details id="dns-backup" class="advanced wide"><summary>مسیر پشتیبان اختیاری<span class="summary-chevron" data-icon="chevron-down"></span></summary>
-                  <div class="form-grid">
-                    <label class="route-check wide"><input name="backup_enabled" type="checkbox"> استفاده از گیرندهٔ دوم</label>
-                    <div class="form-grid wide" id="dns-backup-fields" hidden>
-                      <label class="field wide">فایل اتصال گیرندهٔ دوم<input type="file" id="dns-backup-file" accept=".json,application/json"><small id="dns-backup-status" class="muted" role="status">فایل را از گیرندهٔ دوم بگیرید.</small></label>
-                      <label class="field wide">تونل Paqet پشتیبان<select name="backup_tunnel"><option value="">فوروارد دستی موجود</option></select></label>
-                      <label class="field wide" id="dns-backup-port">پورت محلی فوروارد پشتیبان<input name="backup_link_port" type="number" min="1024" max="65535" dir="ltr"></label>
-                    </div>
-                  </div>
-                </details>
-              </div>
-              <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
-              <fieldset class="dns-presets wide">
-                <legend>بسته‌های عبوری از دروازهٔ HTTPS</legend>
-                <small class="muted">هر بسته دامنه‌های مشخص وب و حساب را پوشش می‌دهد. مسیر UDP بازی و صدا جدا تنظیم می‌شود.</small>
-                <div class="dns-catalog-tools">
-                  <div class="dns-catalog-tabs" aria-label="گروه بسته‌ها"><button class="btn outline sm" type="button" data-dns-catalog="games" aria-pressed="true">بازی‌ها</button><button class="btn outline sm" type="button" data-dns-catalog="web" aria-pressed="false">سایت‌ها و سرویس‌ها</button></div>
-                  <small id="dns-selection-count" class="muted"></small>
-                  <label class="field">جست‌وجوی بازی، سرویس یا دامنه<input id="dns-catalog-search" type="search" placeholder="مثلاً Valorant" autocomplete="off"></label>
-                  <label class="route-check"><input id="dns-catalog-selected" type="checkbox"> فقط بسته‌های انتخاب‌شده</label>
-                </div>
-                <div id="dns-presets"></div><p class="muted" id="dns-catalog-empty" hidden>بسته‌ای با این جست‌وجو پیدا نشد.</p>
-              </fieldset>
-              <label class="route-check wide"><input name="custom_https" type="checkbox"> مسیر HTTPS سفارشی</label>
-              <p class="muted wide" id="dns-custom-mode">برای سایت‌های دستی در حالت Paqet، این گزینه را روی ورودی و تمام گیرنده‌های مورد استفاده فعال کنید.</p>
-              <label class="field wide" id="dns-watch-sites" hidden>دامنه‌های مجاز برای اصلاح خودکار
-                <textarea name="watch_sites" dir="ltr" rows="3" placeholder="site.example.org"></textarea>
-                <small class="muted">حداکثر ۲۴ دامنهٔ دقیق، هرکدام در یک سطر. برای جلوگیری از افزودن دوبارهٔ یک دامنه، آن را از این فهرست بردارید یا برایش قاعدهٔ «DNS عادی» ذخیره کنید.</small>
-              </label>
-              <details class="advanced wide dns-client-only"><summary>ثبت خودکار IP مشتری و گزارش فعالیت<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid">
-                <label class="field wide">دامنهٔ ثبت IP مشتری<input name="activation_domain" dir="ltr" placeholder="activate.example.com"><small class="muted">در آروان رکورد A همین زیردامنه را غیرابری کنید تا پنل IP واقعی مشتری را ببیند. TCP ۸۴۴۷ برای لینک و TCP ۸۰ برای صدور گواهی لازم است.</small></label>
-                <button type="button" class="btn outline sm wide" id="dns-certificate">گرفتن یا بررسی گواهی</button>
-                <small class="muted wide" id="dns-certificate-result" role="status" hidden></small>
-                <button type="button" class="btn outline sm wide" id="dns-activation-check">بررسی DNS و شنوندهٔ ثبت IP</button>
-                <p class="route-result wide" id="dns-activation-result" role="status" hidden></p>
-                <a class="btn outline sm wide" id="dns-activation-health" target="_blank" rel="noopener noreferrer" hidden>باز کردن صفحهٔ سلامت از مرورگر</a>
-                <label class="route-check wide"><input name="log_sites" type="checkbox"> ثبت موقت دامنه‌های DNS و اتصال HTTPS</label>
-              </div></details>
-              <p class="muted wide dns-client-only">برای مشتریان TCP و UDP پورت ۵۳ و برای بسته‌های HTTPS، TCP پورت ۴۴۳ را در فایروال این میزبان مجاز کنید.</p>
-              <label class="route-check wide"><input name="enabled" type="checkbox"> فعال کردن سرویس</label>
-              <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="check"></span>ذخیره و اعمال</button><button type="button" class="btn outline" id="dns-export" hidden>دانلود فایل اتصال ایران</button></div>
-            </form>
+            <div class="card-head"><div><h2>سلامت سرویس</h2><p id="dns-health-note" class="muted"></p></div><button type="button" class="btn outline sm" data-dns-open="diagnostics">باز کردن پایش</button></div>
+            <div class="card-body"><ul class="admin-list" id="dns-listeners"></ul></div>
           </article>
-          <div class="dns-side dns-client-only">
+        </section>
+        <section class="dns-view" id="dns-view-customers" data-dns-view="customers" hidden>
             <article class="card">
               <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
               <div class="card-body">
                 <p class="muted" id="dns-delivery-help" hidden>برای کپی لینک مشتری، دامنهٔ ثبت IP را در تنظیمات DNS فعال کنید.</p>
+                <div class="dns-customer-tools">
+                  <label class="field">جست‌وجوی مشتری<input id="dns-customer-search" type="search" placeholder="نام یا IP" autocomplete="off"></label>
+                  <label class="field">وضعیت<select id="dns-customer-filter"><option value="">همه</option><option value="active">فعال</option><option value="expiring">انقضا تا سه روز</option><option value="expired">منقضی</option><option value="paused">تعلیق‌شده</option></select></label>
+                </div>
                 <ul id="dns-customers" class="admin-list"></ul>
                 <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
               </div>
             </article>
-            <article class="card">
-              <div class="card-head"><div><h2>آزمون باز شدن HTTPS</h2><p class="muted">گواهی مقصد و پاسخ وب را از مسیر فعال سرویس بررسی کنید.</p></div></div>
-              <form id="dns-site-form" class="card-body form-grid">
-                <label class="field">دامنه از یک بستهٔ فعال<input name="host" required maxlength="253" dir="ltr" placeholder="store.steampowered.com"></label>
-                <button type="submit" class="btn outline">آزمون HTTPS</button>
-                <p class="route-result wide" id="dns-site-result" role="status" hidden></p>
-              </form>
-            </article>
-          </div>
-        </div>
+        <details class="card route-help">
+          <summary>راهنمای تحویل سرویس به مشتری</summary>
+          <ol class="card-body dns-guide">
+            <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
+            <li>از کارت مشتری لینک فعال‌سازی را کپی و خصوصی ارسال کنید. آدرس‌های DNS، ثبت IP، آزمون اتصال و راهنمای دستگاه در همان لینک هستند.</li>
+            <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. دامنه و پورت بازی‌هایی که مسیر UDP اختصاصی دارند را جداگانه آزمایش کنید.</li>
+          </ol>
+        </details>
+        </section>
+        <section class="dns-view" id="dns-view-domains" data-dns-view="domains" hidden>
         <article class="card dns-client-only" id="dns-custom-card">
           <div class="card-head"><div><h2>مسیر سایت‌های سفارشی</h2><p class="muted">دامنه را ثبت کنید یا نتیجهٔ HTTPS مستقیم و Paqet را پیش از اعمال مسیر ببینید.</p></div></div>
           <div class="card-body">
@@ -315,14 +269,39 @@
             <ul id="dns-custom-list" class="admin-list"></ul>
           </div>
         </article>
-        <article class="card">
-          <div class="card-head"><div><h2>کنترل کیفیت و عملیات DNS</h2><p id="dns-ops-status" role="status" class="muted"></p></div></div>
-          <div class="card-body form-grid" id="dns-ops">
+          <article class="card dns-ops-card"><div class="card-head"><h2>قواعد پیشرفته و انتشار</h2></div><div class="card-body dns-panel-flow">
             <details class="advanced wide"><summary>قواعد دامنه و تاریخچهٔ انتشار</summary><div class="form-grid">
               <p class="muted wide">هر سطر شامل شناسهٔ بسته، مسیر، نوع تطبیق و دامنه است. route از دروازه عبور می‌کند و direct پاسخ عادی می‌دهد. قاعدهٔ دقیق‌تر اولویت دارد. در حالت تونلی قواعد HTTPS را روی گیرندهٔ خارج هم اعمال کنید.</p>
               <label class="field wide">قواعد دامنه<textarea id="ops-rules" dir="ltr" rows="5" placeholder="steam route exact login.example.com&#10;steam direct suffix cdn.example.com"></textarea></label>
               <p id="ops-packages" class="muted wide"></p><div class="inventory-actions wide"><button class="btn outline" data-op="policy-preview">پیش‌نمایش تغییرات</button><button class="btn primary" data-op="policy-save">انتشار قواعد</button><button class="btn ghost" data-op="policy-rollback">بازگردانی نسخهٔ قبل</button></div>
             </div></details>
+            <p id="dns-action-domains" class="route-result" role="status" hidden></p>
+          </div></article>
+        </section>
+        <section class="dns-view" id="dns-view-diagnostics" data-dns-view="diagnostics" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>آزمون میزبان و بالادست</h2><p class="muted">پاسخ DNS و اتصال گیرنده‌های Paqet را از خود سرور بررسی کنید.</p></div><button type="button" class="btn outline" id="dns-check"><span data-icon="radar"></span>اجرای آزمون</button></div>
+            <div class="card-body"><p id="dns-check-result" class="route-result" role="status" hidden></p><p id="dns-check-empty" class="muted">هنوز آزمایشی اجرا نشده است.</p></div>
+          </article>
+        <article class="card">
+          <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">آمار کش، مسیر آخر و میانهٔ زمان پاسخ</p></div><div class="inventory-actions">
+            <button type="button" class="btn outline sm" id="dns-performance-refresh">تازه‌سازی</button>
+            <button type="button" class="btn ghost sm" id="dns-cache-clear">پاک کردن کش</button>
+          </div></div>
+          <div class="card-body dns-performance">
+            <dl class="dns-cache-stats" id="dns-cache-stats"></dl>
+            <ul class="admin-list" id="dns-route-stats"></ul>
+          </div>
+        </article>
+            <article class="card dns-client-only">
+              <div class="card-head"><div><h2>آزمون باز شدن HTTPS</h2><p class="muted">گواهی مقصد و پاسخ وب را از مسیر فعال سرویس بررسی کنید.</p></div></div>
+              <form id="dns-site-form" class="card-body form-grid">
+                <label class="field">دامنه از یک بستهٔ فعال<input name="host" required maxlength="253" dir="ltr" placeholder="store.steampowered.com"></label>
+                <button type="submit" class="btn outline">آزمون HTTPS</button>
+                <p class="route-result wide" id="dns-site-result" role="status" hidden></p>
+              </form>
+            </article>
+          <article class="card dns-ops-card dns-client-only"><div class="card-head"><h2>تأیید روی دستگاه مشترک</h2></div><div class="card-body dns-panel-flow">
             <details class="advanced wide"><summary>آزمون از شبکهٔ مشترک و تأیید بازی</summary><div class="form-grid">
               <p class="muted wide">ابزار را روی رایانهٔ متصل به اینترنت مشتری اجرا کنید. ابتدا python -m pip install dnspython و سپس دستور زیر را با IP ورودی‌ها اجرا کنید. برای تمرین قطعی، ورودی اصلی را فقط در شبکهٔ آزمایش قطع و آزمون را تکرار کنید.</p>
               <code class="wide" dir="ltr">python dns-check.py store.steampowered.com PRIMARY_IP SECONDARY_IP</code>
@@ -333,6 +312,16 @@
               <label class="field">نتیجهٔ مشاهده‌شده<select id="ops-ok"><option value="yes">موفق</option><option value="no">ناموفق</option></select></label><button class="btn outline" data-op="evidence">ثبت آزمون دستی</button>
               <ul class="admin-list wide" id="ops-evidence"></ul>
             </div></details>
+            <p id="dns-action-diagnostics" class="route-result" role="status" hidden></p>
+          </div></article>
+        <article class="card" id="dns-activity-card" hidden>
+          <div class="card-head"><div><h2>فعالیت اخیر</h2><p class="muted">دامنه، مشتری، مسیر، نتیجه و زمان پاسخ در یک ساعت اخیر</p></div><button id="dns-activity-refresh" class="btn outline sm" type="button">تازه‌سازی</button></div>
+          <div class="card-body"><ul id="dns-activity" class="admin-list"></ul></div>
+        </article>
+        </section>
+        <section class="dns-view" id="dns-view-recovery" data-dns-view="recovery" hidden>
+          <article class="card dns-ops-card"><div class="card-head"><h2>نگهداری سرویس</h2></div><div class="card-body dns-panel-flow">
+            <p id="dns-ops-status" class="muted" role="status"></p>
             <details class="advanced wide dns-client-only"><summary>ورودی دوم، نسخهٔ پشتیبان و بازیابی</summary><div class="form-grid">
               <p class="muted wide">روی ورودی اصلی فایل اتصال بسازید. روی ورودی دوم، شنونده و مسیر خارج را تنظیم و همان بسته‌ها را فعال کنید. فایل را وارد کنید تا مشترکان و قواعد هر ۳۰ ثانیه از طریق HTTPS همگام شوند. صدور فایل جدید کلید قبلی را باطل می‌کند.</p>
               <button class="btn outline" data-op="node-key">صدور فایل اتصال ورودی دوم</button><label class="field">فایل اتصال<input id="ops-peer" type="file" accept=".json"></label>
@@ -342,21 +331,76 @@
               <div class="inventory-actions wide"><button class="btn outline" data-op="backup">دریافت پشتیبان</button><button class="btn outline" data-op="verify">آزمون بازیابی</button><button class="btn ghost" data-op="restore">بازیابی اطلاعات</button></div>
             </div></details>
             <details class="advanced wide"><summary>رویدادهای مدیریت و هشدارها</summary><ul class="admin-list" id="ops-audit"></ul></details>
-            <p class="route-result wide" id="ops-result" role="status" hidden></p>
-          </div>
-        </article>
-        <article class="card" id="dns-activity-card" hidden>
-          <div class="card-head"><div><h2>فعالیت اخیر</h2><p class="muted">دامنه، مشتری، مسیر، نتیجه و زمان پاسخ در یک ساعت اخیر</p></div><button id="dns-activity-refresh" class="btn outline sm" type="button">تازه‌سازی</button></div>
-          <div class="card-body"><ul id="dns-activity" class="admin-list"></ul></div>
-        </article>
-        <article class="card">
-          <div class="card-head"><div><h2>تحویل سرویس به مشتری</h2><p class="muted">گام‌های راه‌اندازی روی کنسول، رایانه یا روتر</p></div></div>
-          <ol class="card-body dns-guide">
-            <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
-            <li>از کارت مشتری لینک فعال‌سازی را کپی و خصوصی ارسال کنید. آدرس‌های DNS، ثبت IP، آزمون اتصال و راهنمای دستگاه در همان لینک هستند.</li>
-            <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. دامنه و پورت بازی‌هایی که مسیر UDP اختصاصی دارند را جداگانه آزمایش کنید.</li>
-          </ol>
-        </article>
+            <p id="dns-action-recovery" class="route-result" role="status" hidden></p>
+          </div></article>
+        </section>
+        <section class="dns-view" id="dns-view-settings" data-dns-view="settings" hidden>
+          <article class="card">
+            <div class="card-head"><div><h2>راه‌اندازی و تنظیمات</h2><p class="muted" id="dns-mode-hint"></p></div><button type="button" class="btn ghost sm" data-dns-open="overview">بازگشت به نمای کلی</button></div>
+            <form id="dns-settings" class="card-body form-grid">
+              <fieldset class="dns-connection wide form-grid"><legend>اتصال و بالادست</legend>
+                <label class="field wide">روش راه‌اندازی<select name="mode"><option value="direct">مستقیم روی همین میزبان</option><option value="origin">گیرندهٔ تونلی در خارج</option><option value="entry">ورودی ایران از طریق Paqet</option></select></label>
+                <label class="field dns-client-only">IPv4 رابط میزبان<input name="bind" list="dns-addresses" dir="ltr" placeholder="IPv4 محلی"><small class="muted">نشانی رابطی که سرویس روی آن گوش می‌دهد.</small></label>
+                <label class="field dns-client-only">IPv4 ورودی دوم (اختیاری)<input name="secondary" dir="ltr" placeholder="Secondary DNS"></label>
+                <datalist id="dns-addresses"></datalist>
+                <label class="field dns-client-only">IPv4 عمومی سرویس<input name="address" dir="ltr" placeholder="IPv4 مشتریان"><small class="muted">نشانی قابل دسترسی از دستگاه مشتری.</small></label>
+                <label class="field wide" id="dns-origin-port" hidden>پورت خصوصی گیرنده<input name="origin_port" type="number" min="1024" max="65535" value="24553" dir="ltr"></label>
+                <div id="dns-tunnel-fields" class="form-grid wide" hidden>
+                  <label class="field wide">فایل اتصال DNS سرور خارج<input type="file" id="dns-peer-file" accept=".json,application/json"><small id="dns-peer-status" class="muted" role="status">فایل را از گیرندهٔ خارج بگیرید.</small></label>
+                  <label class="field wide">تونل فعال Paqet<select name="tunnel"><option value="">فوروارد دستی موجود</option></select></label>
+                  <label class="field wide" id="dns-link-port">پورت محلی فوروارد دستی<input name="link_port" type="number" min="1024" max="65535" dir="ltr" placeholder="24553"></label>
+                  <small class="muted wide">در حالت خودکار، پنل یک فوروارد TCP محدود به loopback اضافه می‌کند. اضافه کردن قانون جدید، تونل منتخب را یک‌بار راه‌اندازی مجدد می‌کند.</small>
+                  <details id="dns-backup" class="advanced wide"><summary>مسیر پشتیبان اختیاری<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                    <div class="form-grid">
+                      <label class="route-check wide"><input name="backup_enabled" type="checkbox"> استفاده از گیرندهٔ دوم</label>
+                      <div class="form-grid wide" id="dns-backup-fields" hidden>
+                        <label class="field wide">فایل اتصال گیرندهٔ دوم<input type="file" id="dns-backup-file" accept=".json,application/json"><small id="dns-backup-status" class="muted" role="status">فایل را از گیرندهٔ دوم بگیرید.</small></label>
+                        <label class="field wide">تونل Paqet پشتیبان<select name="backup_tunnel"><option value="">فوروارد دستی موجود</option></select></label>
+                        <label class="field wide" id="dns-backup-port">پورت محلی فوروارد پشتیبان<input name="backup_link_port" type="number" min="1024" max="65535" dir="ltr"></label>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+                <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
+              </fieldset>
+              <details class="advanced wide dns-setup-group"><summary>بسته‌های بازی و مسیرهای سفارشی<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                <div class="form-grid">
+                  <fieldset class="dns-presets wide">
+                    <legend>بسته‌های عبوری از دروازهٔ HTTPS</legend>
+                    <small class="muted">هر بسته دامنه‌های مشخص وب و حساب را پوشش می‌دهد. مسیر UDP بازی و صدا جدا تنظیم می‌شود.</small>
+                    <div class="dns-catalog-tools">
+                      <div class="dns-catalog-tabs" aria-label="گروه بسته‌ها"><button class="btn outline sm" type="button" data-dns-catalog="games" aria-pressed="true">بازی‌ها</button><button class="btn outline sm" type="button" data-dns-catalog="web" aria-pressed="false">سایت‌ها و سرویس‌ها</button></div>
+                      <small id="dns-selection-count" class="muted"></small>
+                      <label class="field">جست‌وجوی بازی، سرویس یا دامنه<input id="dns-catalog-search" type="search" placeholder="مثلاً Valorant" autocomplete="off"></label>
+                      <label class="route-check"><input id="dns-catalog-selected" type="checkbox"> فقط بسته‌های انتخاب‌شده</label>
+                    </div>
+                    <div id="dns-presets"></div><p class="muted" id="dns-catalog-empty" hidden>بسته‌ای با این جست‌وجو پیدا نشد.</p>
+                  </fieldset>
+                  <label class="route-check wide"><input name="custom_https" type="checkbox"> مسیر HTTPS سفارشی</label>
+                  <p class="muted wide" id="dns-custom-mode">برای سایت‌های دستی در حالت Paqet، این گزینه را روی ورودی و تمام گیرنده‌های مورد استفاده فعال کنید.</p>
+                  <label class="field wide" id="dns-watch-sites" hidden>دامنه‌های مجاز برای اصلاح خودکار
+                    <textarea name="watch_sites" dir="ltr" rows="3" placeholder="site.example.org"></textarea>
+                    <small class="muted">حداکثر ۲۴ دامنهٔ دقیق، هرکدام در یک سطر. برای جلوگیری از افزودن دوبارهٔ یک دامنه، آن را از این فهرست بردارید یا برایش قاعدهٔ «DNS عادی» ذخیره کنید.</small>
+                  </label>
+                  <details class="advanced wide" id="dns-game-fields"><summary>مسیر اختیاری UDP بازی و صدا</summary><div class="form-grid"><label class="field wide">دامنه، پورت و IP مقصد<textarea name="game_rules" dir="ltr" rows="3" placeholder="voice.example.com 30000 1.2.3.4"></textarea></label><p class="muted wide">روی گیرندهٔ خارج هر سه مقدار و روی ورودی ایران فقط دامنه و همان پورت را بنویسید. پورت UDP را روی ایران باز کنید. هر پورت یک مقصد ثابت دارد. برای سنجش RTT و افت بسته می‌توانید روی گیرنده به جای IP مقصد کلمهٔ echo بنویسید. برای بازی‌هایی مناسب است که سرور بازی یا صدایشان دامنه و پورت مشخص دارد.</p></div></details>
+                </div>
+              </details>
+              <details class="advanced wide dns-client-only dns-setup-group"><summary>ثبت خودکار IP مشتری و گزارش فعالیت<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid">
+                <label class="field wide">دامنهٔ ثبت IP مشتری<input name="activation_domain" dir="ltr" placeholder="activate.example.com"><small class="muted">در آروان رکورد A همین زیردامنه را غیرابری کنید تا پنل IP واقعی مشتری را ببیند. TCP ۸۴۴۷ برای لینک و TCP ۸۰ برای صدور گواهی لازم است.</small></label>
+                <button type="button" class="btn outline sm wide" id="dns-certificate">گرفتن یا بررسی گواهی</button>
+                <small class="muted wide" id="dns-certificate-result" role="status" hidden></small>
+                <button type="button" class="btn outline sm wide" id="dns-activation-check">بررسی DNS و شنوندهٔ ثبت IP</button>
+                <p class="route-result wide" id="dns-activation-result" role="status" hidden></p>
+                <a class="btn outline sm wide" id="dns-activation-health" target="_blank" rel="noopener noreferrer" hidden>باز کردن صفحهٔ سلامت از مرورگر</a>
+                <label class="route-check wide"><input name="log_sites" type="checkbox"> ثبت موقت دامنه‌های DNS و اتصال HTTPS</label>
+              </div></details>
+              <p class="muted wide dns-client-only">برای مشتریان TCP و UDP پورت ۵۳ و برای بسته‌های HTTPS، TCP پورت ۴۴۳ را در فایروال این میزبان مجاز کنید.</p>
+              <p class="error wide" id="dns-settings-error" role="alert" hidden></p>
+              <label class="route-check wide"><input name="enabled" type="checkbox"> فعال کردن سرویس</label>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="check"></span>ذخیره و اعمال</button><button type="button" class="btn outline" id="dns-export" hidden>دانلود فایل اتصال ایران</button></div>
+            </form>
+          </article>
+        </section>
       </section>
 
       <section id="relays" class="page" hidden>

@@ -232,3 +232,29 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await dns_link.request(port, key, dns_link.MANAGED_CAPS), dns_link.FAIL)
         settings["custom_https"] = True
         self.assertEqual(await dns_link.request(port, key, dns_link.MANAGED_CAPS), dns_link.OK)
+
+    async def test_health_distinguishes_dns_reply_from_resolution_failure(self):
+        import dns.message
+        import dns.rcode
+        import dns.rrset
+
+        service = self.service
+        service.demo = False
+
+        async def missing(query, _provider, **kwargs):
+            response = dns.message.make_response(query)
+            response.set_rcode(dns.rcode.NXDOMAIN)
+            return response
+
+        with patch.object(service, "resolver", missing):
+            status = await service.check()
+            self.assertFalse(status["upstream"])
+            self.assertEqual((await service.view())["health"]["last_check"], status)
+
+        async def answered(query, _provider, **kwargs):
+            response = dns.message.make_response(query)
+            response.answer.append(dns.rrset.from_text("example.org.", 60, "IN", "A", "93.184.215.14"))
+            return dns.message.from_wire(response.to_wire())
+
+        with patch.object(service, "resolver", answered):
+            self.assertTrue((await service.check())["upstream"])
