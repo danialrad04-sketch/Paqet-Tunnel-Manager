@@ -26,7 +26,6 @@ STATIC = Path(__file__).with_name("static")
 PAGE = Template((STATIC / "activation.html").read_text(encoding="utf-8"))
 ASSETS = {
     b"/portal/style.css": ("activation.css", "text/css; charset=utf-8"),
-    b"/portal/gamepad.js": ("gamepad.js", "text/javascript; charset=utf-8"),
     b"/portal/app.js": ("activation.js", "text/javascript; charset=utf-8"),
     b"/portal/core.webp": ("activation-core.webp", "image/webp"),
     b"/portal/vazirmatn.woff2": ("fonts/vazirmatn.woff2", "font/woff2"),
