@@ -835,28 +835,7 @@ class GamingDNS(dns_ops.DNSOperations):
 
     async def fetch_dns(self, query, primary, entry):
         if entry:
-            routes = self.ordered_entry_routes(entry, "dns")
-            timeout = 3.2 if len(routes) > 1 else 7
-            for name, route in routes:
-                started = self.loop.time()
-                try:
-                    payload = await asyncio.wait_for(dns_link.request(route["link_port"], route["key"],
-                                                                     dns_link.LOOKUP, query.to_wire()), timeout)
-                    if not payload:
-                        self.record_route("dns", name, started, False)
-                        continue
-                    reply = dns.message.from_wire(payload)
-                    if not query.is_response(reply):
-                        raise ValueError("unexpected DNS answer from origin")
-                except (*dns_link.ERRORS, dns.exception.DNSException):
-                    self.record_route("dns", name, started, False, cooldown=True)
-                    continue
-                if reply.rcode() in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
-                    self.record_route("dns", name, started, False)
-                    continue
-                self.record_route("dns", name, started, True)
-                return reply
-            return None
+            return await self.fetch_entry_dns(query, entry)
 
         secondary = next(key for key in UPSTREAMS if key != primary)
         preferred = self.route_health.get(("dns", primary), {})
@@ -874,6 +853,56 @@ class GamingDNS(dns_ops.DNSOperations):
             self.record_route("dns", provider, started, True)
             return reply
         return None
+
+    async def fetch_entry_dns(self, query, entry):
+        routes = self.ordered_entry_routes(entry, "dns")
+
+        async def lookup(name, route):
+            started = self.loop.time()
+            try:
+                payload = await asyncio.wait_for(dns_link.request(route["link_port"], route["key"],
+                                                                 dns_link.LOOKUP, query.to_wire()),
+                                                 3.2 if len(routes) > 1 else 7)
+                if payload:
+                    reply = dns.message.from_wire(payload)
+                    if not query.is_response(reply):
+                        raise ValueError("unexpected DNS answer from origin")
+                    if reply.rcode() not in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
+                        self.record_route("dns", name, started, True)
+                        return reply
+                self.record_route("dns", name, started, False)
+            except (*dns_link.ERRORS, dns.exception.DNSException):
+                self.record_route("dns", name, started, False, cooldown=True)
+            return None
+
+        if len(routes) == 1:
+            return await lookup(*routes[0])
+        primary = asyncio.create_task(lookup(*routes[0]))
+        tasks = [primary]
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=.25)
+            if done and (reply := primary.result()) is not None:
+                return reply
+            backup = asyncio.create_task(lookup(*routes[1]))
+            tasks.append(backup)
+            pending = {backup} if done else set(tasks)
+            negative = None
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in sorted(done, key=lambda task: task is not primary):
+                    reply = task.result()
+                    if reply is None:
+                        continue
+                    if task is primary or reply.rcode() == dns.rcode.NOERROR:
+                        return reply
+                    # An alternate NXDOMAIN should not override an in-flight preferred answer.
+                    negative = reply
+            return negative
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def link_catalog(self, entry):
         if self.demo:

@@ -1,6 +1,7 @@
 """WireGuard and OpenVPN gateways and matching Paqet UDP ingress rules."""
 import base64
 from datetime import datetime, timedelta, timezone
+import http.client
 import ipaddress
 import json
 from pathlib import Path
@@ -62,7 +63,7 @@ def client_routes(value):
     return [str(route) for route in ipaddress.collapse_addresses(routes)]
 
 
-def profile_routes(data):
+def profile_routes(data, *, relays=None):
     mode = data.get("routing")
     raw = data.get("routes", "")
     if mode is None:
@@ -72,12 +73,30 @@ def profile_routes(data):
         if raw:
             raise p.Problem("برای ثبت مقصد، حالت مسیر انتخابی را انتخاب کنید.")
         return ["0.0.0.0/0"]
+    if mode == "sdr" and not raw and relays:
+        return relays
     if mode == "split" and isinstance(raw, str) and raw.replace(",", " ").split():
         routes = client_routes(raw)
         if routes == ["0.0.0.0/0"]:
             raise p.Problem("برای عبور همهٔ مقصدها، حالت خودکار را انتخاب کنید.")
         return routes
     raise p.Problem("برای مسیر انتخابی، دست‌کم یک IPv4 یا CIDR مقصد لازم است.")
+
+
+def valve_relay_routes(config):
+    if not isinstance(config, dict) or config.get("success") is not True or not isinstance(config.get("pops"), dict):
+        raise p.Problem("فهرست رله‌های Valve معتبر نیست.")
+    addresses = set()
+    for pop in config["pops"].values():
+        if not isinstance(pop, dict) or not isinstance(pop.get("relays", []), list):
+            raise p.Problem("قالب رله‌های Valve تغییر کرده است.")
+        for relay in pop.get("relays", []):
+            if not isinstance(relay, dict) or "ipv4" not in relay:
+                continue
+            addresses.add(ipaddress.IPv4Network(public_endpoint(relay["ipv4"]) + "/32"))
+    if not 1 <= len(addresses) <= 1024:
+        raise p.Problem("تعداد رله‌های Valve خارج از محدودهٔ مورد انتظار است.")
+    return [str(route) for route in ipaddress.collapse_addresses(addresses)]
 
 
 def wireguard_keys():
@@ -115,6 +134,7 @@ class GameVPN:
         self.directory = directory / "game-vpn"
         self.path = self.directory / "state.json"
         self.state = {"gateway": {}, "clients": {}, "ingress": {}}
+        self.sdr_cache = None
         if not self.demo and self.path.is_file():
             self.state = json.loads(self.path.read_text())
 
@@ -349,12 +369,35 @@ verb 3
             self.apply_ingress(current, config, name, {}, config["forward"] != existing)
         return self.view()
 
+    def current_sdr_routes(self, game):
+        if game != "cs2":
+            raise p.Problem("فهرست رلهٔ Valve در حال حاضر برای Counter-Strike 2 در دسترس است.")
+        if self.demo:
+            return ["155.133.248.36/32"]
+        now = time.monotonic()
+        if self.sdr_cache and now < self.sdr_cache[0]:
+            return self.sdr_cache[1]
+        connection = http.client.HTTPSConnection("api.steampowered.com", timeout=4)
+        try:
+            connection.request("GET", "/ISteamApps/GetSDRConfig/v1/?appid=730")
+            response = connection.getresponse()
+            body = response.read(262145)
+            if response.status != 200 or len(body) > 262144:
+                raise ValueError("invalid Valve relay response")
+            routes = valve_relay_routes(json.loads(body))
+        except (OSError, ValueError, http.client.HTTPException, p.Problem) as error:
+            raise p.Problem("فهرست زندهٔ Valve در دسترس نیست. دوباره تلاش کنید یا مسیریابی خودکار IPv4 را انتخاب کنید.") from error
+        finally:
+            connection.close()
+        self.sdr_cache = (now + 1800, routes)
+        return routes
+
     def client_config(self, data, kind, slot, key):
         gateway = self.state["gateway"]
         endpoint = public_endpoint(data.get("address"), hostname=True)
         port = p.number(data.get("port") or PORTS[kind], 1024, 65535, "پورت UDP ورودی")
         dns = public_endpoint(data.get("dns") or DEFAULT_DNS)
-        routes = profile_routes(data)
+        routes = profile_routes(data, relays=self.current_sdr_routes(data.get("game")) if data.get("routing") == "sdr" else None)
         ip = NETWORKS[kind][slot]
         test = str(NETWORKS[kind][1])
         if kind == "wireguard":

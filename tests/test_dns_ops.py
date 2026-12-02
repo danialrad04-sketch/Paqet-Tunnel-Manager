@@ -34,7 +34,8 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(gaming.p.Problem):
             await service.operation(dict(action="verify", password="wrong-long-passphrase", box=box))
         await service.operation(dict(action="policy-rollback", revision=1))
-        self.assertTrue(service.allow("b.steamstatic.com", service.state["settings"]))
+        self.assertFalse(service.allow("b.steamstatic.com", service.state["settings"]))
+        self.assertTrue(service.allow("store.steampowered.com", service.state["settings"]))
         await service.operation(dict(action="restore", box=box, password="sample-long-passphrase"))
         replica = gaming.GamingDNS(self.directory, self.loop, True)
         config = dict(domain="dns.example.org", token="ab" * 32)
@@ -258,3 +259,30 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(service, "resolver", answered):
             self.assertTrue((await service.check())["upstream"])
+
+    async def test_backup_cuts_dns_stall_and_steam_keeps_game_addresses(self):
+        import dns.message
+        import dns.rrset
+        import dns_link
+
+        service = self.service
+        self.assertTrue(service.allow("store.steampowered.com", service.state["settings"]))
+        self.assertFalse(service.allow("eu1.cm.steampowered.com", service.state["settings"]))
+        self.assertFalse(service.allow("download.steamcontent.com", service.state["settings"]))
+        self.assertTrue(service.allow("my1.konami.net", {**service.state["settings"], "services": ["efootball"]}))
+        self.assertFalse(service.allow("match.konami.net", {**service.state["settings"], "services": ["efootball"]}))
+        entry = {"link_port": 31000, "key": "a" * 64, "backup": {"link_port": 31001, "key": "b" * 64}}
+        query = dns.message.make_query("example.org", "A")
+
+        async def relay_reply(port, _key, _kind, payload):
+            if port == 31000:
+                await asyncio.sleep(.8)
+            response = dns.message.make_response(dns.message.from_wire(payload))
+            response.answer.append(dns.rrset.from_text("example.org.", 60, "IN", "A", "93.184.215.14"))
+            return response.to_wire()
+
+        with patch.object(dns_link, "request", relay_reply):
+            result = await asyncio.wait_for(service.fetch_entry_dns(query, entry), .65)
+        self.assertTrue(query.is_response(result))
+        self.assertEqual(service.last_route["dns"], "backup")
+        self.assertNotIn(("dns", "primary"), service.route_health)

@@ -1016,6 +1016,7 @@ function renderDetails() {
   }
   $("#probe-section").hidden = tunnel.role !== "client" || tunnel.state !== "active" || !listeners.length;
   if ($("#probe-section").hidden) clearProbe();
+  $("#stability-section").hidden = !tunnel.editable || !["client", "server"].includes(tunnel.role);
   $("#core-probe-section").hidden = tunnel.role !== "client" || !tunnel.editable || !latestOverview?.core_probe;
   $("#diagnostic").hidden = !registered || tunnel.role !== "client" || !tunnel.endpoint;
   const facts = $("#detail-facts");
@@ -1103,8 +1104,52 @@ tuning.addEventListener("toggle", () => {
   tune.elements.conn.value = tunnel.conn || "1";
   for (const key of kcpFields) tune.elements[key].value = tunnel.advanced?.[key] ?? "";
 });
+let stabilityReport;
+
+function clearStability() {
+  stabilityReport = undefined;
+  $("#stability-apply").hidden = true;
+  $("#stability-result").textContent = "";
+}
+
+$("#stability-preview").onclick = async () => {
+  const name = selected, button = $("#stability-preview"), output = $("#stability-result");
+  clearStability();
+  button.disabled = true;
+  output.textContent = "در حال بررسی MTU و تنظیمات تونل…";
+  try {
+    const report = await api("tunnels/" + name + "/stability");
+    if (name !== selected) return;
+    stabilityReport = report;
+    output.textContent = "فعلی " + report.before.mode + " · MTU " + report.before.mtu +
+      " | پیشنهادی " + report.profile.mode + " · MTU " + report.profile.mtu;
+    if (!report.changed) output.textContent += " · همین تنظیمات فعال‌اند.";
+    $("#stability-apply").hidden = !report.changed;
+  } catch (error) {
+    if (name === selected) output.textContent = error.message;
+  } finally { button.disabled = false; }
+};
+
+$("#stability-apply").onclick = async () => {
+  const name = selected, report = stabilityReport, button = $("#stability-apply");
+  const agreed = await confirmAction("پروفایل روی همین سمت ذخیره شود؟ سرویس فعال یک بار راه‌اندازی مجدد می‌شود.", {ok:"اعمال"});
+  if (!agreed || !report || selected !== name) return;
+  button.disabled = true;
+  try {
+    await api("tunnels/" + name + "/stability", {revision:report.revision, profile:report.profile});
+    if (name === selected) {
+      clearStability();
+      $("#stability-result").textContent = "پروفایل ذخیره شد. آزمون KCP را دوباره اجرا کن.";
+    }
+    await refresh();
+  } catch (error) {
+    if (name === selected) $("#stability-result").textContent = error.message;
+  } finally { button.disabled = false; }
+};
+
 function openDetails(name) {
   selected = name;
+  clearStability();
   $("#route-result").textContent = "";
   $("#core-probe-result").textContent = "";
   selectPanelView($("#details [data-sectioned]"), "summary");
@@ -1181,7 +1226,9 @@ $("#core-probe").onclick = async () => {
     const replies = result.samples.filter(sample => sample.ok);
     const elapsed = replies.map(sample => sample.elapsed_ms).join("، ");
     output.textContent = digits.format(replies.length) + " پاسخ از " + digits.format(result.samples.length) +
-      (elapsed ? " · زمان رفت‌وبرگشت " + elapsed + " ms" : " · پاسخی از همتا دریافت نشد.");
+      (elapsed ? " · زمان رفت‌وبرگشت " + elapsed + " ms" : " · پاسخی از همتا دریافت نشد.") +
+      (result.median == null ? "" : " · میانه " + result.median + " ms · بیشینه " + result.max + " ms") +
+      (result.jitter == null ? "" : " · نوسان نمونه‌ها " + result.jitter + " ms");
   } catch (error) {
     if (selected === name) output.textContent = error.message;
   } finally {
@@ -2975,7 +3022,8 @@ function renderDNSOps(data, reset) {
     "نشست‌های UDP " + digits.format(ops.udp.sessions || 0),
     "ارسال / دریافت (بایت) " + (ops.udp.sent_bytes || 0) + " / " + (ops.udp.received_bytes || 0),
     ops.udp.failed && ("اتصال ناموفق UDP " + ops.udp.failed),
-    ops.udp.queue_drops && ("دیتاگرام حذف‌شده در صف " + ops.udp.queue_drops)].filter(Boolean).join(" · ");
+    ops.udp.queue_drops && ("دیتاگرام حذف‌شده در صف " + ops.udp.queue_drops),
+    ops.udp.stale_drops && ("دیتاگرام منقضی در صف " + ops.udp.stale_drops)].filter(Boolean).join(" · ");
   if (reset) {
     $("#ops-rules").value = ops.policy.map(row => row.join(" ")).join("\n");
     $("#ops-rules").dataset.revision = ops.revision;
@@ -3166,6 +3214,10 @@ let vpnEntryFile;
 
 function syncVPNRouting() {
   const form = vpnClientForm.elements;
+  const sdr = form.routing.querySelector('[value="sdr"]');
+  sdr.hidden = sdr.disabled = form.game.value !== "cs2";
+  if (sdr.disabled && form.routing.value === "sdr") form.routing.value = "auto";
+  $("#vpn-sdr-note").hidden = form.routing.value !== "sdr";
   const split = form.routing.value === "split";
   form.routes.disabled = !split;
   form.routes.required = split;
@@ -3176,6 +3228,7 @@ vpnClientForm.elements.game.onchange = event => {
   const game = gameLibrary?.titles.find(game => game.id === event.target.value);
   vpnClientForm.elements.label.placeholder = game?.title || "رایانهٔ بازی";
   vpnClientForm.elements.label.required = !game;
+  syncVPNRouting();
 };
 
 

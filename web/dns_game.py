@@ -17,8 +17,8 @@ async def write(writer, data):
     await writer.drain()
 
 
-async def race(first, second):
-    tasks = [asyncio.create_task(first), asyncio.create_task(second)]
+async def race(*operations):
+    tasks = [asyncio.create_task(operation) for operation in operations]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -27,6 +27,20 @@ async def race(first, second):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class IdleTimeout:
+    def __init__(self, timeout):
+        self.now = asyncio.get_running_loop().time
+        self.timeout = timeout
+        self.touch()
+
+    def touch(self):
+        self.last = self.now()
+
+    async def wait(self):
+        while (remaining := self.timeout - (self.now() - self.last)) > 0:
+            await asyncio.sleep(remaining)
 
 
 async def origin(reader, writer, key, context, rules):
@@ -48,16 +62,21 @@ async def origin(reader, writer, key, context, rules):
         await loop.sock_connect(sock, (rule["target"], rule["port"]))
         await dns_link.send_frame(writer, key, b"reply" + context, dns_link.OK)
 
+        idle = IdleTimeout(60)
+
         async def outgoing():
             while True:
-                await loop.sock_sendall(sock, await asyncio.wait_for(frame(reader), 60))
+                data = await frame(reader)
+                idle.touch()
+                await loop.sock_sendall(sock, data)
 
         async def incoming():
             while True:
                 data = await loop.sock_recv(sock, 4097)
                 if 0 < len(data) <= 4096:
+                    idle.touch()
                     await write(writer, data)
-        await race(outgoing(), incoming())
+        await race(outgoing(), incoming(), idle.wait())
 
 
 class GameIngress(asyncio.DatagramProtocol):
@@ -87,7 +106,7 @@ class GameIngress(asyncio.DatagramProtocol):
         if queue.full():
             stats["queue_drops"] += 1
         else:
-            queue.put_nowait(data)
+            queue.put_nowait((self.service.loop.time(), data))
 
     async def connect(self, route):
         reader, writer, ctx = await dns_link.connect(route["link_port"], route["key"], dns_link.GAME)
@@ -122,14 +141,20 @@ class GameIngress(asyncio.DatagramProtocol):
                 stats["failed"] += 1
                 return
             stats["sessions"] += 1
+            connected_at = self.service.loop.time()
+            idle = IdleTimeout(45)
 
             def active():
                 return self.service.authorize(client[0], rate=False) == profile
 
             async def outgoing():
                 while active():
-                    data = await asyncio.wait_for(queue.get(), 45)
+                    queued_at, data = await queue.get()
+                    if queued_at > connected_at and self.service.loop.time() - queued_at > .75:
+                        stats["stale_drops"] += 1
+                        continue
                     if active():
+                        idle.touch()
                         await write(writer, data)
                         stats["sent_bytes"] += len(data)
 
@@ -137,9 +162,10 @@ class GameIngress(asyncio.DatagramProtocol):
                 while active():
                     data = await frame(reader)
                     if active():
+                        idle.touch()
                         self.transport.sendto(data, client)
                         stats["received_bytes"] += len(data)
-            await race(outgoing(), incoming())
+            await race(outgoing(), incoming(), idle.wait())
         except dns_link.ERRORS:
             pass
         finally:

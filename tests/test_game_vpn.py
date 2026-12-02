@@ -80,3 +80,31 @@ class GameVPNTests(unittest.TestCase):
                     {"routing": "auto", "routes": "1.0.0.1"}):
             with self.assertRaises(relay.p.Problem):
                 self.vpn.issue_client({**args, "protocol": "wireguard", **bad})
+
+    def test_valve_routes_are_relay_only_and_public(self):
+        routes = vpn.valve_relay_routes({"success": True, "pops": {
+            "test": {"relays": [{"ipv4": "155.133.248.36"}, {"ipv4": "155.133.248.37"}]},
+            "ipv6": {"relays": [{"ipv6": "::1"}]},
+        }})
+        self.assertEqual(routes, ["155.133.248.36/31"])
+        with self.assertRaises(relay.p.Problem):
+            vpn.valve_relay_routes({"success": True, "pops": {"test": {"relays": [{"ipv4": "192.168.1.1"}]}}})
+        args = {"address": "vpn.example.org", "game": "cs2", "protocol": "wireguard", "routing": "sdr"}
+        result = self.vpn.issue_client(args)
+        self.assertIn("AllowedIPs = 155.133.248.36/32", result["config"])
+        self.assertNotIn("0.0.0.0/0", result["config"])
+        with self.assertRaises(relay.p.Problem):
+            self.vpn.issue_client({**args, "game": "efootball"})
+
+    def test_kcp_stability_profile_preserves_other_settings(self):
+        manager = self.manager
+        name = "tehran-edge"
+        initial = manager.parse_configuration(manager.full_config(name)["yaml"])
+        report = manager.stability_profile(name)
+        self.assertEqual(report["profile"]["mtu"], min(initial["transport"]["kcp"]["mtu"], 1280))
+        manager.stability_profile(name, report)
+        changed = manager.parse_configuration(manager.full_config(name)["yaml"])
+        initial["transport"]["kcp"].update(report["profile"])
+        self.assertEqual(changed, initial)
+        with self.assertRaises(relay.p.Problem):
+            manager.stability_profile(name, report)

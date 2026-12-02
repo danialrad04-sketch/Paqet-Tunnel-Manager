@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=game-catalog">
-<script src="/app.js?v=game-catalog" defer></script>
+<link rel="stylesheet" href="/styles.css?v=gaming-stability">
+<script src="/app.js?v=gaming-stability" defer></script>
 </head>
 <body>
 
@@ -307,7 +307,8 @@
                   <label class="field">پروتکل<select name="protocol" required></select></label>
                   <label class="field">دامنه یا IPv4 ورودی ایران<input name="address" dir="ltr" required></label>
                   <label class="field">پورت UDP ورودی<input name="port" type="number" dir="ltr" min="1024" max="65535" required></label>
-                  <label class="field wide">مسیریابی<select name="routing"><option value="auto">خودکار · کل ترافیک IPv4</option><option value="split">مسیر انتخابی · IP یا CIDR مقصد</option></select></label>
+                  <label class="field wide">مسیریابی<select name="routing"><option value="auto">خودکار · کل ترافیک IPv4</option><option value="split">مسیر انتخابی · IP یا CIDR مقصد</option><option value="sdr" hidden disabled>رله‌های رسمی Valve · CS2</option></select></label>
+                  <p class="muted wide" id="vpn-sdr-note" hidden>IP رله‌های Valve هنگام ساخت پروفایل دریافت می‌شود. بازی روی سرور خصوصی ممکن است IP جداگانه داشته باشد.</p>
                   <label class="field wide" id="vpn-client-routes" hidden>مقصدهای بازی برای Split Tunnel<textarea name="routes" dir="ltr" rows="2" placeholder="IPv4 یا CIDR مقصد بازی" disabled></textarea><small class="muted">مقصدهایی را وارد کن که در همان بازی یا سرور خصوصی تأیید کرده‌ای.</small></label>
                   <label class="field wide">DNS عمومی<input name="dns" dir="ltr" value="1.1.1.1"></label>
                   <div class="inventory-actions wide"><button type="submit" class="btn primary">ساخت و دریافت پروفایل</button></div>
@@ -791,6 +792,11 @@
           </section>
           <button class="btn outline sm" id="refresh-network" hidden><span data-icon="network"></span>بازتشخیص تنظیمات شبکه</button>
         </div>
+        <section id="stability-section" class="advanced probe-box" hidden>
+          <div class="tool-row"><button type="button" class="btn outline sm" id="stability-preview"><span data-icon="sliders"></span>پیش‌نمایش پروفایل بازی</button><button type="button" class="btn primary sm" id="stability-apply" hidden>اعمال روی این تونل</button></div>
+          <p class="muted">حالت fast2 و سقف اولیهٔ MTU برابر ۱۲۸۰. در سمت کلاینت، سقف رابط و آزمون مسیر هم بررسی می‌شود.</p>
+          <p id="stability-result" role="status"></p>
+        </section>
         <section id="core-probe-section" class="advanced probe-box" hidden>
           <div class="tool-row"><button class="btn outline sm" id="core-probe" type="button"><span data-icon="activity"></span>آزمون پاسخ هستهٔ KCP</button></div>
           <p class="muted">پاسخ همتای Paqet در بیرون، مستقل از برنامهٔ مقصد و قانون فوروارد</p>

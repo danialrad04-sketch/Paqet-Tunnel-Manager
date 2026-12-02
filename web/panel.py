@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from statistics import median
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -1000,6 +1001,37 @@ WantedBy=multi-user.target
                             if row["interface"] and configured else None)
         return {"target": target, **route}
 
+    def stability_profile(self, name, data=None):
+        current = self.full_config(name)
+        config = deepcopy(self.parse_configuration(current["yaml"]))
+        transport = mapping(config.get("transport"))
+        kcp = mapping(transport.get("kcp"))
+        if config.get("role") not in ("client", "server") or not kcp:
+            raise Problem("تنظیمات KCP این تونل پیدا نشد.")
+        mtu = number(kcp.get("mtu") or 1350, 50, 1500, "MTU")
+        before = {"mode": kcp.get("mode") or "fast", "mtu": mtu}
+        profile = {"mode": "fast2", "mtu": min(mtu, 1280)}
+        if config["role"] == "client":
+            # Use the measured ceiling when supplied by the existing preflight.
+            report = self.operations.preflight(name)
+            if report["route"]["matches"] is False:
+                raise Problem("رابط یا IPv4 واقعی با تنظیمات تونل فرق دارد. ابتدا مسیر شبکه را بررسی کنید.")
+            ceilings = [value for value in (report.get("suggested_mtu"),
+                        self.operations.kcp_link_limit(report.get("interface_mtu"))) if value is not None]
+            if ceilings:
+                profile["mtu"] = min(profile["mtu"], *ceilings)
+            if profile["mtu"] < 256:
+                raise Problem("ظرفیت MTU این مسیر پایین‌تر از محدودهٔ پروفایل بازی است.")
+        changed = {key: value for key, value in profile.items() if kcp.get(key) != value}
+        if data is not None:
+            if current["revision"] != data.get("revision") or profile != data.get("profile"):
+                raise Problem("پروفایل یا تنظیمات تغییر کرده است. پیش‌نمایش را دوباره بگیرید.")
+            if changed:
+                kcp.update(changed)
+                self.replace_config(name, {"revision": current["revision"], "yaml": yaml.safe_dump(config, sort_keys=False)})
+        return {"revision": current["revision"], "profile": profile, "before": before,
+                "changed": bool(changed)}
+
     def probe_core(self, name):
         config = self.parse_configuration(self.full_config(name)["yaml"])
         if config.get("role") != "client":
@@ -1008,17 +1040,22 @@ WantedBy=multi-user.target
             return {"demo": True}
         if not os.access(PROBE_CORE, os.X_OK):
             raise Problem("ابزار آزمون هسته نصب نشده است.")
-        report = run(str(PROBE_CORE), "health", "-c", str(self.editor_path(name)), "--count", "3",
-                     "--timeout-ms", "1500", required=False)
+        report = run(str(PROBE_CORE), "health", "-c", str(self.editor_path(name)), "--count", "5",
+                     "--timeout-ms", "1200", required=False)
         if report.returncode:
             raise Problem("آزمون هسته شروع نشد. تنظیمات شبکهٔ کلاینت را بررسی کنید.")
         result = json.loads(report.stdout)
         if not isinstance(result, dict) or result.get("schema") != "paqet-health-v1":
             raise Problem("فرمت پاسخ ابزار آزمون معتبر نیست.")
         samples = result.get("samples")
-        if not isinstance(samples, list) or len(samples) != 3 or not all(isinstance(item, dict) for item in samples):
+        if not isinstance(samples, list) or len(samples) != 5 or not all(isinstance(item, dict) for item in samples):
             raise Problem("نمونه‌های آزمون هسته معتبر نیستند.")
-        return {"samples": samples}
+        times = [sample["elapsed_ms"] for sample in samples if sample.get("ok")
+                 and isinstance(sample.get("elapsed_ms"), (int, float))]
+        differences = [abs(right - left) for left, right in zip(times, times[1:])]
+        return {"samples": samples, "median": round(median(times), 1) if times else None,
+                "max": max(times, default=None), "jitter": round(median(differences), 1) if differences else None,
+                "missed": len(samples) - len(times)}
 
     def probe_forward(self, name, listen):
         row = next((row for row in self.inventory() if row["name"] == name), {})
@@ -1279,7 +1316,7 @@ class Panel(BaseHTTPRequestHandler):
                 created = manager.create(self.payload())
                 logging.info("Provisioned %s", unit(created["name"]))
                 self.answer(201, created)
-            elif (match := re.fullmatch(rf"/api/tunnels/({EXISTING_NAME})/(logs|action|tune|restore|diagnose|archive|network|config|pair|forwards|probe|history|rotation|preflight|diagnostic|core-probe)", path)):
+            elif (match := re.fullmatch(rf"/api/tunnels/({EXISTING_NAME})/(logs|action|tune|restore|diagnose|archive|network|config|pair|forwards|probe|history|rotation|preflight|diagnostic|core-probe|stability)", path)):
                 name, operation = match.groups()
                 if operation not in ("config", "forwards", "pair", "restore", "history", "diagnostic", "core-probe") and name not in manager.names():
                     self.answer(404, {"error": "تونل پیدا نشد."})
@@ -1289,6 +1326,8 @@ class Panel(BaseHTTPRequestHandler):
                     self.answer(200, manager.operations.config_view(name, self.payload() if method == "POST" else None))
                 elif operation == "rotation" and method == "POST":
                     self.answer(201, manager.operations.rotation(name, self.payload()))
+                elif operation == "stability" and method in ("GET", "POST"):
+                    self.answer(200, manager.stability_profile(name, self.payload() if method == "POST" else None))
                 elif operation == "core-probe" and method == "POST":
                     self.payload()
                     self.answer(200, manager.probe_core(name))

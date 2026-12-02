@@ -8,9 +8,9 @@ GROUPS = {
         "xbox": ("Xbox · Game Pass", ("xbox.com", "xboxlive.com", "xboxservices.com", "gamepass.com")),
         "nintendo": ("Nintendo · Switch", ("nintendo.com", "nintendo.net", "nintendo.co.jp", "nintendo.co.uk",
                                             "nintendo-europe.com", "nintendoaccount.com", "nintendoswitch.com")),
-        "steam": ("Steam · CS2 · Dota 2", ("steampowered.com", "steamcommunity.com", "steamstatic.com",
-                                             "steamcontent.com", "steamgames.com", "steamusercontent.com", "valvesoftware.com",
-                                             "counter-strike.net", "dota2.com")),
+        "steam": ("Steam · CS2 · Dota 2", ("store.steampowered.com", "help.steampowered.com", "steamcommunity.com",
+                                             "api.steampowered.com", "login.steampowered.com", "checkout.steampowered.com",
+                                             "cdn.steampowered.com")),
         "gog": ("GOG · itch.io", ("gog.com", "itch.io")),
         "humble": ("Humble Bundle", ("humblebundle.com",)),
     }),
@@ -62,7 +62,7 @@ GROUPS = {
         "sea-of-thieves": ("Sea of Thieves · Rare", ("www.seaofthieves.com",)),
         "forza": ("Forza Horizon · Motorsport", ("forza.net",)),
         "nba2k": ("NBA 2K · WWE 2K", ("nba.2k.com", "wwe.2k.com", "accounts.2k.com")),
-        "efootball": ("eFootball · Konami · ای‌فوتبال", ("www.konami.com", "my.konami.net")),
+        "efootball": ("eFootball · Konami · ای‌فوتبال", ("www.konami.com", "my.konami.net", "my1.konami.net", "efootball-point.konami.net")),
         "genshin-platform": ("Zenless Zone Zero · HoYoPlay", ("zenless.hoyoverse.com", "hoyoplay.hoyoverse.com", "account.hoyoverse.com")),
         "roblox-studio": ("Roblox Studio · Creator Hub", ("create.roblox.com", "apis.roblox.com")),
         "runescape": ("RuneScape · Old School · Jagex", ("www.runescape.com", "oldschool.runescape.com", "account.jagex.com")),
@@ -112,8 +112,9 @@ GROUPS = {
 SERVICES = {key: value for _, packages in GROUPS.values() for key, value in packages.items()}
 
 
-EXACT_SERVICES = frozenset(GROUPS["online"][1]) | frozenset(GROUPS["publishers"][1])
+EXACT_SERVICES = frozenset(GROUPS["online"][1]) | frozenset(GROUPS["publishers"][1]) | {"steam"}
 SUPPORT = {
+    "efootball": "https://www.konami.com/efootball/en/page/online_match",
     "squad": "https://www.joinsquad.com/",
     "hunt": "https://www.huntshowdown.com/",
     "splitgate": "https://support.splitgate.com/hc/en-us/articles/32048091883031-SPLITGATE-Arena-Reloaded-FAQ",
@@ -313,6 +314,7 @@ GAME_TITLES = {row[0]: (group, *row[1:]) for group, rows in GAME_ROWS.items() fo
 
 def game_catalog():
     titles = [{"id": key, "title": title, "group": group, "platforms": list(platforms),
+               "sdr": key == "cs2",
                "bundles": bundles.split(), "aliases": aliases}
               for key, (group, title, platforms, bundles, aliases) in GAME_TITLES.items()]
     return {"groups": GAME_GROUPS, "titles": titles, "bundles": {
