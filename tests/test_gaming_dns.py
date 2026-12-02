@@ -8,7 +8,7 @@ import socket
 import ssl
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_acme import generate_certificate
 from test_relay import free_port, relay
@@ -398,3 +398,110 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
         local.ssl = service.ssl
         report = await local.test_site(host)
         self.assertEqual((report["route"], report["stage"], report["status"]), ("tunnel", "http", 403))
+
+    async def test_backup_carries_new_dns_and_https_when_primary_is_down(self):
+        primary_port, standby_port = free_port(), free_port()
+        while standby_port == primary_port:
+            standby_port = free_port()
+        receiver = self.service
+        report = await receiver.save_settings({"mode": "origin", "origin_port": standby_port,
+                                               "enabled": True, "services": ["playstation"]})
+        self.addCleanup(receiver.close_listeners)
+        standby_key = (await receiver.profile())["key"]
+        self.assertNotIn(standby_key, str(report))
+        inside = gaming.GamingDNS(receiver.file.parent, self.loop, demo=True)
+        inside.demo = False
+        inside.state["settings"] = {**self.settings, "mode": "entry", "key": "fa" * 32, "link_port": primary_port,
+                                    "backup": {"link_port": standby_port, "key": standby_key}}
+
+        async def upstream(query, provider):
+            reply = dns.message.make_response(query)
+            reply.answer.append(dns.rrset.from_text(query.question[0].name, 30, "IN", "A", "9.9.9.9"))
+            return reply
+
+        receiver.resolver = upstream
+        for name in ("example.org", "example.net"):
+            wire = await inside.answer(dns.message.make_query(name, "A").to_wire(), "test")
+            self.assertEqual(dns.message.from_wire(wire).answer[0][0].address, "9.9.9.9")
+        routes = inside.routing_view()
+        self.assertEqual(routes["last"]["dns"], "backup")
+        self.assertEqual(routes["routes"][0]["dns"]["fail"], 1)
+        self.assertNotIn(standby_key, str(await inside.view()))
+
+        async def backend(reader, writer):
+            try:
+                name, _ = await gaming.read_hello(reader)
+                writer.write(name.encode())
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(backend, "127.0.0.1", 0)
+        self.addCleanup(server.close)
+
+        async def dial(name, settings):
+            return await asyncio.open_connection("127.0.0.1", server.sockets[0].getsockname()[1])
+
+        receiver.dial_destination = dial
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        session = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="id.playstation.com")
+        with self.assertRaises(ssl.SSLWantReadError):
+            session.do_handshake()
+        reader, writer, location = await inside.open_web_stream("id.playstation.com", outgoing.read(), inside.state["settings"])
+        try:
+            writer.write_eof()
+            self.assertEqual(location, "backup")
+            self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"id.playstation.com")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_failed_dns_apply_reverts_both_forward_updates(self):
+        manager = relay.p.Manager(True)
+        primary = "tehran-edge"
+        backup = "other-egress"
+        original, state, enabled = manager.samples[primary]
+        manager.samples[backup] = ({**original, "server": {"addr": "203.0.113.15:443"}}, state, enabled)
+        before = {name: manager.full_config(name)["yaml"] for name in (primary, backup)}
+
+        def fake_service(operation, data=None):
+            if operation == "view":
+                return {"settings": {}}
+            self.assertEqual(len(manager.full_config(primary)["forwards"]), 2)
+            self.assertEqual(len(manager.full_config(backup)["forwards"]), 2)
+            raise relay.p.Problem("simulated setup failure")
+
+        def config(tunnel, key):
+            return {"tunnel": tunnel, "profile": {"format": "paqet-gaming-dns-v1", "port": 24553, "key": key * 32}}
+
+        with patch.object(self.service, "call", side_effect=fake_service):
+            with self.assertRaisesRegex(relay.p.Problem, "simulated setup failure"):
+                manager.apply_gaming_dns(self.service, {"mode": "entry", "enabled": True,
+                    **config(primary, "a4"), "backup": config(backup, "b5")})
+        self.assertEqual({name: manager.full_config(name)["yaml"] for name in (primary, backup)}, before)
+
+    async def test_destination_tcp_tries_second_ip_without_waiting_for_first_timeout(self):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+        stream = (object(), Mock())
+
+        async def addresses(host, settings):
+            return ["8.8.8.8", "9.9.9.9"]
+
+        async def open_connection(ip, port):
+            self.assertEqual(port, 443)
+            if ip == "8.8.8.8":
+                started.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+            self.assertTrue(started.is_set())
+            return stream
+
+        self.service.remote_ips = addresses
+        with patch.object(asyncio, "open_connection", side_effect=open_connection):
+            result = await asyncio.wait_for(self.service.dial_destination("id.playstation.com", self.settings), 1.5)
+        self.assertIs(result, stream)
+        await asyncio.wait_for(cancelled.wait(), 1)
+        stream[1].close.assert_not_called()

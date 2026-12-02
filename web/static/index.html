@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=dns-catalog-diagnostics">
-<script src="/app.js?v=dns-catalog-diagnostics" defer></script>
+<link rel="stylesheet" href="/styles.css?v=dns-resilience">
+<script src="/app.js?v=dns-resilience" defer></script>
 </head>
 <body>
 
@@ -214,6 +214,16 @@
         </div>
         <p id="dns-check-result" class="route-result" role="status" hidden></p>
         <p id="dns-error" class="error banner" role="alert" hidden></p>
+        <article class="card">
+          <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">آمار کش، مسیر آخر و میانهٔ زمان پاسخ</p></div><div class="inventory-actions">
+            <button type="button" class="btn outline sm" id="dns-performance-refresh">تازه‌سازی</button>
+            <button type="button" class="btn ghost sm" id="dns-cache-clear">پاک کردن کش</button>
+          </div></div>
+          <div class="card-body dns-performance">
+            <dl class="dns-cache-stats" id="dns-cache-stats"></dl>
+            <ul class="admin-list" id="dns-route-stats"></ul>
+          </div>
+        </article>
         <div class="dns-layout">
           <article class="card">
             <div class="card-head"><div><h2>تنظیمات سرویس</h2><p class="muted" id="dns-mode-hint"></p></div></div>
@@ -228,6 +238,16 @@
                 <label class="field wide">تونل فعال Paqet<select name="tunnel"><option value="">فوروارد دستی موجود</option></select></label>
                 <label class="field wide" id="dns-link-port">پورت محلی فوروارد دستی<input name="link_port" type="number" min="1024" max="65535" dir="ltr" placeholder="24553"></label>
                 <small class="muted wide">در حالت خودکار، پنل یک فوروارد TCP محدود به loopback اضافه می‌کند. اضافه کردن قانون جدید، تونل منتخب را یک‌بار راه‌اندازی مجدد می‌کند.</small>
+                <details id="dns-backup" class="advanced wide"><summary>مسیر پشتیبان اختیاری<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                  <div class="form-grid">
+                    <label class="route-check wide"><input name="backup_enabled" type="checkbox"> استفاده از گیرندهٔ دوم</label>
+                    <div class="form-grid wide" id="dns-backup-fields" hidden>
+                      <label class="field wide">فایل اتصال گیرندهٔ دوم<input type="file" id="dns-backup-file" accept=".json,application/json"><small id="dns-backup-status" class="muted" role="status">فایل را از گیرندهٔ دوم بگیرید.</small></label>
+                      <label class="field wide">تونل Paqet پشتیبان<select name="backup_tunnel"><option value="">فوروارد دستی موجود</option></select></label>
+                      <label class="field wide" id="dns-backup-port">پورت محلی فوروارد پشتیبان<input name="backup_link_port" type="number" min="1024" max="65535" dir="ltr"></label>
+                    </div>
+                  </div>
+                </details>
               </div>
               <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
               <fieldset class="dns-presets wide">
@@ -236,6 +256,7 @@
                   <div class="dns-catalog-tabs" aria-label="گروه بسته‌ها"><button class="btn outline sm" type="button" data-dns-catalog="games" aria-pressed="true">بازی‌ها</button><button class="btn outline sm" type="button" data-dns-catalog="web" aria-pressed="false">سایت‌ها و سرویس‌ها</button></div>
                   <small id="dns-selection-count" class="muted"></small>
                   <label class="field">جست‌وجوی بازی، سرویس یا دامنه<input id="dns-catalog-search" type="search" placeholder="مثلاً Valorant" autocomplete="off"></label>
+                  <label class="route-check"><input id="dns-catalog-selected" type="checkbox"> فقط بسته‌های انتخاب‌شده</label>
                 </div>
                 <div id="dns-presets"></div><p class="muted" id="dns-catalog-empty" hidden>بسته‌ای با این جست‌وجو پیدا نشد.</p>
               </fieldset>

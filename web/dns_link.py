@@ -10,6 +10,10 @@ FAIL, OK = b"\x00", b"\x01"
 ERRORS = (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError)
 
 
+class DestinationUnavailable(ConnectionError):
+    pass
+
+
 def signature(key, message):
     return hmac.digest(bytes.fromhex(key), message, "sha256")
 
@@ -71,7 +75,7 @@ async def open_tls(port, key, hello):
     try:
         await send_frame(writer, key, b"hello" + context, hello)
         if await read_frame(reader, key, b"reply" + context, 1) != OK:
-            raise ConnectionError("origin could not connect")
+            raise DestinationUnavailable("origin could not connect")
         return reader, writer
     except (Exception, asyncio.CancelledError):
         writer.close()

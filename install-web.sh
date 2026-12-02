@@ -133,7 +133,7 @@ if [[ -x $quic_python ]]; then
     fi
     panel_python=$quic_python
 fi
-install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns,dns_link,dns_activation,dns_catalog}.py /opt/paqet-panel/
+install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns,dns_link,dns_activation,dns_catalog,dns_cache}.py /opt/paqet-panel/
 install -m 0755 "$source_dir"/web/{packet-rules,update-panel}.sh /opt/paqet-panel/
 install -m 0644 "$source_dir"/web/static/*.html "$source_dir"/web/static/*.css "$source_dir"/web/static/*.js /opt/paqet-panel/static/
 install -m 0644 "$source_dir"/web/static/fonts/* /opt/paqet-panel/static/fonts/

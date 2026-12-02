@@ -596,6 +596,41 @@ WantedBy=multi-user.target
         revision = hashlib.sha256(updated.encode()).hexdigest()
         return port, {"revision": revision, "yaml": current["yaml"]}
 
+    def apply_gaming_dns(self, service, data):
+        if data.get("mode") != "entry" or data.get("enabled") is not True:
+            return service.call("save_settings", data)
+        from gaming_dns import pairing_profile
+        current = service.call("view")["settings"]
+        choices = [(data, current)]
+        backup = data.get("backup")
+        if isinstance(backup, dict):
+            if backup.get("tunnel") and backup.get("tunnel") == data.get("tunnel"):
+                raise Problem("برای پشتیبان یک تونل Paqet جداگانه انتخاب کنید.")
+            choices.append((backup, current.get("backup") or {}))
+        changes = []
+        try:
+            for entry, saved in choices:
+                if name := entry.get("tunnel"):
+                    profile = entry.get("profile")
+                    port = pairing_profile(profile)[0] if profile is not None else saved.get("target_port")
+                    if not port:
+                        raise Problem("فایل اتصال گیرندهٔ خارج را وارد کنید.")
+                    entry["link_port"], rollback = self.gaming_dns_forward(name, port)
+                    if rollback:
+                        changes.append((name, rollback))
+            return service.call("save_settings", data)
+        except (Problem, OSError, subprocess.SubprocessError):
+            failed = []
+            for name, rollback in reversed(changes):
+                try:
+                    self.replace_config(name, rollback)
+                except (Problem, OSError, subprocess.SubprocessError):
+                    logging.exception("Could not restore Paqet tunnel %s after Gaming DNS pairing", name)
+                    failed.append(name)
+            if failed:
+                raise Problem("تنظیم DNS اعمال نشد و بازگشت این تونل‌ها نیاز به بررسی دارد: " + "، ".join(failed))
+            raise
+
     def replace_config(self, name, data):
         current = self.full_config(name)
         if data.get("revision") != current["revision"]:
@@ -1149,26 +1184,9 @@ class Panel(BaseHTTPRequestHandler):
                 service = self.server.gaming_dns
                 action = data.get("action")
                 if action == "settings":
-                    rollback = None
-                    if data.get("mode") == "entry" and data.get("enabled") is True and data.get("tunnel"):
-                        from gaming_dns import pairing_profile
-                        if data.get("profile") is not None:
-                            port, _ = pairing_profile(data["profile"])
-                        else:
-                            port = service.call("view")["settings"].get("target_port")
-                        if not port:
-                            raise Problem("فایل اتصال گیرندهٔ خارج را وارد کنید.")
-                        data["link_port"], rollback = manager.gaming_dns_forward(data["tunnel"], port)
-                    try:
-                        result = service.call("save_settings", data)
-                    except (Problem, OSError):
-                        if rollback:
-                            try:
-                                manager.replace_config(data["tunnel"], rollback)
-                            except (OSError, Problem, subprocess.SubprocessError) as error:
-                                logging.exception("Could not restore the tunnel after Gaming DNS pairing")
-                                raise Problem("اتصال DNS اعمال نشد و بازگشت تنظیم تونل نیاز به بررسی دارد.") from error
-                        raise
+                    result = manager.apply_gaming_dns(service, data)
+                elif action == "clear-cache":
+                    result = service.call("clear_cache")
                 elif action == "check":
                     result = service.call("check", data.get("upstream"))
                 elif action == "profile":

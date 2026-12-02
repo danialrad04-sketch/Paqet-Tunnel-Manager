@@ -1,6 +1,6 @@
 """Subscriber-scoped DNS and a fixed-policy TLS gateway for selected services."""
 import asyncio
-from collections import Counter, OrderedDict, deque
+from collections import Counter, deque
 from concurrent.futures import TimeoutError as FutureTimeout
 import errno
 import http.client
@@ -11,6 +11,7 @@ import re
 import secrets
 import socket
 import ssl
+from statistics import median
 import time
 
 import dns.exception
@@ -24,6 +25,7 @@ import dns.rdatatype
 import dns.rrset
 
 import dns_link
+from dns_cache import ResolverCache
 from dns_catalog import GROUPS, SERVICES, catalog
 import dns_activation
 import acme
@@ -223,8 +225,9 @@ class GamingDNS:
         self.work = 0
         self.counts = Counter()
         self.tokens = {}
-        self.cache = OrderedDict()
-        self.upstream_retry = {}
+        self.cache = ResolverCache(loop.time)
+        self.route_health = {}
+        self.last_route = {}
         self.local_addresses = set()
         self.recent = deque(maxlen=240)
 
@@ -331,26 +334,18 @@ class GamingDNS:
                 choice.update(origin_port=port, key=previous.get("key") if previous.get("mode") == "origin" else None)
                 choice["key"] = choice["key"] or secrets.token_hex(32)
             if mode == "entry":
-                if data.get("profile") is not None:
-                    target, key = pairing_profile(data["profile"])
-                    choice.update(target_port=target, key=key)
-                elif previous.get("mode") == "entry":
-                    choice.update(target_port=previous["target_port"], key=previous["key"])
-                else:
-                    raise p.Problem("فایل اتصال گیرندهٔ خارج را وارد کنید.")
-                local_port = data.get("link_port") or previous.get("link_port")
-                choice["link_port"] = p.number(local_port, 1024, 65535, "پورت ورودی تونل در ایران")
-                tunnel = data.get("tunnel", previous.get("tunnel", ""))
-                if not isinstance(tunnel, str):
-                    raise p.Problem("نام تونل فعال معتبر نیست.")
-                choice["tunnel"] = tunnel
+                choice.update(self.parse_entry(data, previous if previous.get("mode") == "entry" else {}))
+                backup = data.get("backup", previous.get("backup"))
+                if backup is not None:
+                    if not isinstance(backup, dict):
+                        raise p.Problem("مسیر پشتیبان معتبر نیست.")
+                    choice["backup"] = self.parse_entry(backup, previous.get("backup") or {})
+                    standby = choice["backup"]
+                    if choice["link_port"] == standby["link_port"] or choice["key"] == standby["key"] or (
+                            choice["tunnel"] and choice["tunnel"] == standby["tunnel"]):
+                        raise p.Problem("مسیر پشتیبان به گیرنده و پورت محلی جداگانه نیاز دارد.")
                 if enabled:
-                    available = await self.link_catalog(choice)
-                    if available is None:
-                        raise p.Problem("گیرندهٔ خارج از طریق تونل پاسخ نداد. وضعیت Paqet و فایل اتصال را بررسی کنید.")
-                    if missing := set(choice["services"]) - set(available):
-                        labels = "، ".join(SERVICES[name][0] for name in sorted(missing))
-                        raise p.Problem(f"این بسته‌ها روی گیرندهٔ خارج فعال نیستند: {labels}")
+                    await self.check_entry_settings(choice, previous)
             addresses = await asyncio.to_thread(self.host_addresses) if enabled else []
             layout = lambda config: (config["enabled"], config.get("mode", "direct"), config["bind"],
                                      bool(config["services"]), config.get("origin_port"), config.get("activation_domain"))
@@ -374,14 +369,53 @@ class GamingDNS:
                     raise
                 raise p.Problem("ذخیرهٔ تنظیمات DNS ناموفق بود.") from error
             self.last_error = ""
-            self.cache.clear()
             if not choice["log_sites"]:
                 self.recent.clear()
             self.local_addresses = set(addresses)
             if previous != choice:
+                self.cache.clear()
+                self.route_health.clear()
+                self.last_route.clear()
                 for writer in (*self.clients, *self.origin_clients):
                     writer.close()
         return await self.view()
+
+    @staticmethod
+    def parse_entry(data, previous):
+        if data.get("profile") is not None:
+            target, key = pairing_profile(data["profile"])
+        elif previous.get("key"):
+            target, key = previous["target_port"], previous["key"]
+        else:
+            raise p.Problem("فایل اتصال گیرندهٔ خارج را وارد کنید.")
+        port = p.number(data.get("link_port") or previous.get("link_port"), 1024, 65535, "پورت ورودی تونل در ایران")
+        tunnel = data.get("tunnel", previous.get("tunnel", ""))
+        if not isinstance(tunnel, str):
+            raise p.Problem("نام تونل فعال معتبر نیست.")
+        return {"target_port": target, "key": key, "link_port": port, "tunnel": tunnel}
+
+    @staticmethod
+    def entry_routes(settings):
+        return [("primary", settings), ("backup", settings["backup"])] if settings.get("backup") else [("primary", settings)]
+
+    async def check_entry_settings(self, choice, previous):
+        routes = self.entry_routes(choice)
+        results = await asyncio.gather(*(self.link_catalog(route) for _, route in routes))
+        old = dict(self.entry_routes(previous))
+        for (name, route), available in zip(routes, results):
+            if available is None:
+                # Previously authenticated settings may be saved during a temporary outage.
+                known = old.get(name, {})
+                if (previous.get("enabled") and previous.get("mode") == "entry"
+                        and all(route.get(key) == known.get(key) for key in ("key", "link_port", "target_port"))
+                        and set(choice["services"]) <= set(previous["services"])):
+                    continue
+                label = "پشتیبان" if name == "backup" else "اصلی"
+                raise p.Problem(f"گیرندهٔ {label} از طریق تونل پاسخ نداد. وضعیت Paqet و فایل اتصال را بررسی کنید.")
+            if missing := set(choice["services"]) - set(available):
+                labels = "، ".join(SERVICES[name][0] for name in sorted(missing))
+                label = "پشتیبان" if name == "backup" else "اصلی"
+                raise p.Problem(f"این بسته‌ها روی گیرندهٔ {label} فعال نیستند: {labels}")
 
     async def customer(self, data):
         async with self.lock:
@@ -445,11 +479,18 @@ class GamingDNS:
                  "queries": self.counts[key], "expired": row["expires"] <= now}
                 for key, row in self.state["customers"].items()]
         settings = {name: value for name, value in self.state["settings"].items() if name != "key"}
+        if settings.get("backup"):
+            settings["backup"] = {key: value for key, value in settings["backup"].items() if key != "key"}
         return {"settings": settings, "online": bool(self.listeners), "demo": self.demo,
                 "services": catalog(), "groups": {key: title for key, (title, _) in GROUPS.items()},
                 "error": self.last_error, "customers": rows, "plans": PLANS,
                 "activation": self.activation_base(), "certificate_job": self.certificate_job,
+                "cache": self.cache.view(), "routing": self.routing_view(),
                 "activity": [item for item in reversed(self.recent) if item["time"] >= now - 3600][:50]}
+
+    async def clear_cache(self):
+        self.cache.clear()
+        return await self.view()
 
     @staticmethod
     def activation_domain(value):
@@ -609,49 +650,83 @@ class GamingDNS:
                 return None
         return key
 
-    async def resolver(self, query, primary, *, use_cache=True, entry=None):
-        question = query.question[0]
-        route = entry["link_port"] if entry else primary
-        cache_key = (route, question.name, question.rdtype, query.flags, query.ednsflags, query.edns)
-        if not use_cache or query.edns >= 0 and query.options:
-            cache_key = None  # options such as ECS or cookies can vary by request
+    def ordered_entry_routes(self, settings, channel):
         now = self.loop.time()
-        if cache_key is not None and cache_key in self.cache:
-            stored, cached_at, expires = self.cache.pop(cache_key)
-            if now < expires:
-                self.cache[cache_key] = stored, cached_at, expires
-                reply = dns.message.from_wire(stored)
-                reply.id = query.id
-                reply.question = query.question
-                for item in (*reply.answer, *reply.authority, *reply.additional):
-                    item.ttl = max(0, item.ttl - int(now - cached_at))
-                return reply
-        secondary = next(key for key in UPSTREAMS if key != primary)
-        order = (secondary, primary) if use_cache and now < self.upstream_retry.get(primary, 0) else (primary, secondary)
-        for upstream in ("paqet",) if entry else order:
-            try:
-                if entry:
-                    payload = await asyncio.wait_for(dns_link.request(entry["link_port"], entry["key"],
-                                                                     dns_link.LOOKUP, query.to_wire()), 7)
+        return sorted(self.entry_routes(settings), key=lambda row: self.route_health.get((channel, row[0]), {}).get("retry", 0) > now)
+
+    def record_route(self, channel, name, started, ok, *, cooldown=False):
+        info = self.route_health.setdefault((channel, name), {"samples": deque(maxlen=32), "ok": 0, "fail": 0, "retry": 0})
+        if ok:
+            info["ok"] += 1
+            info["samples"].append(round((self.loop.time() - started) * 1000))
+            info["retry"] = 0
+            self.last_route[channel] = name
+        else:
+            info["fail"] += 1
+            if cooldown:
+                info["retry"] = self.loop.time() + 20
+
+    def routing_view(self):
+        settings = self.state["settings"]
+        if settings.get("mode") == "entry":
+            routes = [(name, entry["link_port"], entry.get("tunnel", "")) for name, entry in self.entry_routes(settings)]
+        else:
+            routes = [(provider, None, "") for provider in UPSTREAMS]
+        items = []
+        for name, port, tunnel in routes:
+            protocols = {}
+            for protocol in ("dns", "https"):
+                info = self.route_health.get((protocol, name), {})
+                values = info.get("samples", ())
+                protocols[protocol] = {"ok": info.get("ok", 0), "fail": info.get("fail", 0),
+                                       "median_ms": round(median(values)) if values else None,
+                                       "cooldown": info.get("retry", 0) > self.loop.time()}
+            items.append({"name": name, "port": port, "tunnel": tunnel, **protocols})
+        return {"routes": items, "last": self.last_route.copy()}
+
+    async def resolver(self, query, primary, *, use_cache=True, entry=None):
+        scope = tuple((route["link_port"], route["key"]) for _, route in self.entry_routes(entry)) if entry else primary
+        return await self.cache.resolve(scope, query, lambda: self.fetch_dns(query, primary, entry), use_cache=use_cache)
+
+    async def fetch_dns(self, query, primary, entry):
+        if entry:
+            routes = self.ordered_entry_routes(entry, "dns")
+            timeout = 3.2 if len(routes) > 1 else 7
+            for name, route in routes:
+                started = self.loop.time()
+                try:
+                    payload = await asyncio.wait_for(dns_link.request(route["link_port"], route["key"],
+                                                                     dns_link.LOOKUP, query.to_wire()), timeout)
+                    if not payload:
+                        self.record_route("dns", name, started, False)
+                        continue
                     reply = dns.message.from_wire(payload)
                     if not query.is_response(reply):
                         raise ValueError("unexpected DNS answer from origin")
-                else:
-                    reply = await asyncio.wait_for(self.query_tls(query, upstream), 2.5)
-            except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError, dns.exception.DNSException):
-                self.upstream_retry[upstream] = self.loop.time() + 20
+                except (*dns_link.ERRORS, dns.exception.DNSException):
+                    self.record_route("dns", name, started, False, cooldown=True)
+                    continue
+                if reply.rcode() in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
+                    self.record_route("dns", name, started, False)
+                    continue
+                self.record_route("dns", name, started, True)
+                return reply
+            return None
+
+        secondary = next(key for key in UPSTREAMS if key != primary)
+        preferred = self.route_health.get(("dns", primary), {})
+        order = (secondary, primary) if self.loop.time() < preferred.get("retry", 0) else (primary, secondary)
+        for provider in order:
+            started = self.loop.time()
+            try:
+                reply = await asyncio.wait_for(self.query_tls(query, provider), 2.5)
+            except (*dns_link.ERRORS, dns.exception.DNSException):
+                self.record_route("dns", provider, started, False, cooldown=True)
                 continue
             if reply.rcode() in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
+                self.record_route("dns", provider, started, False)
                 continue
-            self.upstream_retry.pop(upstream, None)
-            ttl = min((item.ttl for item in (*reply.answer, *reply.authority, *reply.additional)), default=0)
-            if cache_key is not None and 0 < ttl and reply.rcode() == dns.rcode.NOERROR and reply.answer and not reply.flags & dns.flags.TC:
-                try:
-                    self.cache[cache_key] = reply.to_wire(max_size=MAX_PACKET), now, now + min(ttl, 300)
-                except dns.exception.DNSException:
-                    pass
-                if len(self.cache) > 512:
-                    self.cache.popitem(last=False)
+            self.record_route("dns", provider, started, True)
             return reply
         return None
 
@@ -796,16 +871,58 @@ class GamingDNS:
         return addresses[:3]
 
     async def dial_destination(self, host, settings):
-        for address in await self.remote_ips(host, settings):
+        addresses = await self.remote_ips(host, settings)
+
+        async def open_address(address, delay):
+            if delay:
+                await asyncio.sleep(delay)
             try:
                 return await asyncio.wait_for(asyncio.open_connection(address, 443), 3)
             except (OSError, asyncio.TimeoutError):
-                continue
-        return None
+                return None
+
+        if len(addresses) < 2:
+            return await open_address(addresses[0], 0) if addresses else None
+        tasks = [asyncio.create_task(open_address(address, index * .25))
+                 for index, address in enumerate(addresses)]
+        winner = None
+
+        def discard(task):
+            if not task.cancelled() and task.exception() is None:
+                stream = task.result()
+                if stream is not None and stream is not winner:
+                    stream[1].close()
+
+        try:
+            for attempt in asyncio.as_completed(tasks):
+                if winner := await attempt:
+                    return winner
+            return None
+        finally:
+            for task in tasks:
+                if task.done():
+                    discard(task)
+                else:
+                    task.cancel()
+                    task.add_done_callback(discard)
 
     async def open_web_stream(self, host, hello, settings):
         if settings.get("mode") == "entry":
-            return await asyncio.wait_for(dns_link.open_tls(settings["link_port"], settings["key"], hello), 11)
+            routes = self.ordered_entry_routes(settings, "https")
+            timeout = 5 if len(routes) > 1 else 11
+            for name, route in routes:
+                started = self.loop.time()
+                try:
+                    reader, writer = await asyncio.wait_for(dns_link.open_tls(route["link_port"], route["key"], hello), timeout)
+                except dns_link.DestinationUnavailable:
+                    self.record_route("https", name, started, False)
+                    continue
+                except dns_link.ERRORS:
+                    self.record_route("https", name, started, False, cooldown=True)
+                    continue
+                self.record_route("https", name, started, True)
+                return reader, writer, name
+            raise ConnectionError("no egress route")
         stream = await self.dial_destination(host, settings)
         if not stream:
             raise ConnectionError("no destination")
@@ -815,7 +932,7 @@ class GamingDNS:
         except (OSError, asyncio.TimeoutError, asyncio.CancelledError):
             stream[1].close()
             raise
-        return stream
+        return (*stream, "direct")
 
     async def test_site(self, value):
         host = self.activation_domain(value)
@@ -826,16 +943,16 @@ class GamingDNS:
         if self.demo:
             return {"host": host, "route": route, "stage": "http", "status": 200, "ms": 0, "demo": True}
         started = self.loop.time()
-        stage, status = "upstream", None
+        stage, status, egress = "upstream", None, None
 
         async def request():
-            nonlocal stage, status
+            nonlocal stage, status, egress
             tls = ProbeTLS(self.ssl, host, None, None)
             try:
                 tls.session.do_handshake()
             except ssl.SSLWantReadError:
                 pass
-            tls.reader, tls.writer = await self.open_web_stream(host, tls.outgoing.read(), settings)
+            tls.reader, tls.writer, egress = await self.open_web_stream(host, tls.outgoing.read(), settings)
             try:
                 stage = "tls"
                 await tls.perform(tls.session.do_handshake)
@@ -848,12 +965,12 @@ class GamingDNS:
                 tls.writer.close()
 
         try:
-            await asyncio.wait_for(request(), 9)
+            await asyncio.wait_for(request(), 11)
         except ssl.SSLCertVerificationError:
             stage = "certificate"
         except (*dns_link.ERRORS, dns.exception.DNSException):
             pass
-        return {"host": host, "route": route, "stage": stage, "status": status,
+        return {"host": host, "route": route, "egress": egress, "stage": stage, "status": status,
                 "ms": round((self.loop.time() - started) * 1000), "demo": False}
 
     async def origin(self, reader, writer):
@@ -917,7 +1034,7 @@ class GamingDNS:
             if not approved_host(host, settings["services"]):
                 return
             route = "tls-tunnel" if settings.get("mode") == "entry" else "tls-direct"
-            upstream, remote = await self.open_web_stream(host, hello, settings)
+            upstream, remote, _ = await self.open_web_stream(host, hello, settings)
             if self.authorize(client_ip, rate=False) != profile or writer.is_closing():
                 return
             connected = True
@@ -972,15 +1089,19 @@ class GamingDNS:
                                                       use_cache=False, entry=entry))
             return ok, round((self.loop.time() - start) * 1000)
 
-        async def link():
+        async def link(name, peer):
             start = self.loop.time()
-            services = await self.link_catalog(entry) if entry else None
-            connected = services is not None
-            missing = set(settings["services"]) - set(services) if connected else set()
-            return connected if entry else None, round((self.loop.time() - start) * 1000) if connected else None, missing
+            services = await self.link_catalog(peer)
+            missing = sorted(set(settings["services"]) - set(services)) if services is not None else []
+            return {"name": name, "ok": services is not None, "ms": round((self.loop.time() - start) * 1000)
+                    if services is not None else None, "missing": [SERVICES[key][0] for key in missing]}
 
-        addresses, (dns_ok, dns_ms), (link_ok, link_ms, missing) = await asyncio.gather(
-            asyncio.to_thread(self.host_addresses), resolution(), link())
-        return {"addresses": addresses, "upstream": dns_ok, "ms": dns_ms, "link": link_ok, "link_ms": link_ms,
+        peers = self.entry_routes(entry) if entry else []
+        addresses, (dns_ok, dns_ms), *tests = await asyncio.gather(
+            asyncio.to_thread(self.host_addresses), resolution(), *(link(name, peer) for name, peer in peers))
+        first = next((item for item in tests if item["ok"]), None)
+        link_ok = bool(first) if entry else None
+        return {"addresses": addresses, "upstream": dns_ok, "ms": dns_ms, "link": link_ok,
                 "online": bool(self.listeners), "error": self.last_error,
-                "missing": [SERVICES[name][0] for name in sorted(missing)]}
+                "link_ms": first["ms"] if first else None, "link_tests": tests,
+                "missing": first["missing"] if first else []}
