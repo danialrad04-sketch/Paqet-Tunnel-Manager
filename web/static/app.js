@@ -172,7 +172,7 @@ function showWorkspace(demo) {
   $("#demo").hidden = !demo;
   $("#sidebar-host-label").textContent = demo ? "داده‌های نمایشی" : "میزبان محلی";
   $("#logout").hidden = demo;
-  if (location.hash === "#updates") selectPage("updates");
+  selectPage(pageFromLocation(), {history:false});
 }
 function cell(row, value, tag = "span") {
   const element = document.createElement(tag);
@@ -501,10 +501,16 @@ async function refresh() {
     loading = false;
   }
 }
-function selectPage(page) {
+function pageFromLocation() {
+  const page = location.hash.slice(1);
+  return Object.hasOwn(pages, page) ? page : "overview";
+}
+
+function selectPage(page, {history = true, focus = false} = {}) {
+  if (!Object.hasOwn(pages, page)) return;
   currentPage = page;
-  if (page === "updates" || location.hash === "#updates") {
-    window.history.replaceState(null, "", page === "updates" ? "#updates" : location.pathname + location.search);
+  if (history && pageFromLocation() !== page) {
+    window.history.pushState(null, "", page === "overview" ? location.pathname + location.search : "#" + page);
   }
   setMenu(false);
   window.scrollTo({top: 0});
@@ -515,21 +521,59 @@ function selectPage(page) {
     else item.removeAttribute("aria-current");
   }
   $("#crumb").textContent = pages[page];
-  $("#host").hidden = page !== "host";
-  $("#relays").hidden = page !== "relays";
-  $("#gaming-dns").hidden = page !== "gaming-dns";
+  for (const name of Object.keys(pages)) document.getElementById(name).hidden = page !== name;
+  $("#quick-panel-update").hidden = page === "updates";
   if (page === "gaming-dns") loadGamingDNS();
   if (page === "relays") loadRelays();
-  $("#servers").hidden = page !== "servers";
-  $("#updates").hidden = page !== "updates";
-  $("#quick-panel-update").hidden = page === "updates";
   if (page === "updates") loadUpdates();
-  $("#tunnels").hidden = !["overview", "tunnels"].includes(page);
-  if (page === "host") loadReport();
-  if (page === "servers") { loadHosts(); loadArchives(); }
-  $("#hero").hidden = $("#metrics").hidden = $("#telemetry").hidden = page !== "overview";
+  if (page === "host" && !$("#host-network").hidden) loadReport();
+  if (page === "servers") {
+    if ($("#servers-archive").hidden) loadHosts();
+    else loadArchives();
+  }
+  if (focus) {
+    const title = document.getElementById(page).querySelector("h1, h2");
+    title.tabIndex = -1;
+    title.focus({preventScroll:true});
+  }
   renderIncident();
 }
+
+window.addEventListener("hashchange", () => {
+  if (!$("#workspace").hidden) selectPage(pageFromLocation(), {history:false});
+});
+
+function selectPanelView(root, name) {
+  const nav = root.querySelector(":scope > [data-section-nav]");
+  for (const button of nav.querySelectorAll("[data-section-tab]")) {
+    if (button.dataset.sectionTab === name) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  for (const panel of root.querySelectorAll(":scope > [data-section-view]")) {
+    panel.hidden = panel.dataset.sectionView !== name;
+  }
+}
+
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-section-tab]");
+  if (!button) return;
+  const root = button.closest("[data-sectioned]");
+  const name = button.dataset.sectionTab;
+  selectPanelView(root, name);
+  if (root.id === "host" && name === "network") loadReport();
+  if (root.id === "servers") {
+    if (name === "archive") loadArchives();
+    else loadHosts();
+  }
+  if (root.id === "relays" && name === "routes") loadRelays();
+});
+
+document.addEventListener("invalid", event => {
+  if (!event.target.closest("dialog")) return;
+  for (let group = event.target.closest("details"); group; group = group.parentElement.closest("details")) {
+    group.open = true;
+  }
+}, true);
 
 function reportList(title, lines, direction = "auto") {
   const item = document.createElement("article");
@@ -604,6 +648,7 @@ let editingHost;
 hostsForm.onreset = () => {
   editingHost = undefined;
   $("#cancel-host-edit").hidden = true;
+  showError("#host-edit-error");
 };
 function renderHosts(hosts) {
   const list = $("#hosts-list");
@@ -620,6 +665,8 @@ function renderHosts(hosts) {
     link.textContent = "باز کردن پنل";
     row.append(link);
     listButton(row, "ویرایش", async () => {
+      $("#host-editor").open = true;
+      showError("#host-edit-error");
       editingHost = {address:host.address, port:host.port};
       $("#cancel-host-edit").hidden = false;
       for (const field of ["label", "address", "port", "region"]) hostsForm.elements[field].value = host[field];
@@ -643,13 +690,15 @@ hostsForm.onsubmit = async (event) => {
   event.preventDefault();
   const button = hostsForm.querySelector("[type=submit]");
   button.disabled = true;
-  showError("#hosts-error");
+  showError("#host-edit-error");
   try {
     const result = await api("hosts", {...Object.fromEntries(new FormData(hostsForm)), action:"save", previous:editingHost});
     renderHosts(result.hosts);
     hostsForm.reset();
+    $("#host-editor").open = false;
+    $("#host-editor summary").focus({preventScroll:true});
     toast("سرور ذخیره شد.");
-  } catch (error) { showError("#hosts-error", error.message); }
+  } catch (error) { showError("#host-edit-error", error.message); }
   finally { button.disabled = false; }
 };
 async function loadArchives() {
@@ -1034,6 +1083,8 @@ function openDetails(name) {
   selected = name;
   $("#route-result").textContent = "";
   $("#core-probe-result").textContent = "";
+  selectPanelView($("#details [data-sectioned]"), "summary");
+  $("#details").scrollTop = 0;
   $("#archive-control").open = false;
   $("#archive-form").reset();
   tuning.open = false;
@@ -1180,14 +1231,15 @@ document.querySelectorAll("[data-create]").forEach((button) => {
     else if (["client", "server"].includes(latestOverview?.topology)) create.elements.role.value = latestOverview.topology;
     useRole();
     clearGuidedReview();
+    $("#create-advanced").open = false;
     $("#create-dialog").showModal();
   };
 });
 document.querySelectorAll("[data-page]").forEach((button) => {
-  button.onclick = () => selectPage(button.dataset.page);
+  button.onclick = () => selectPage(button.dataset.page, {focus:true});
 });
 document.querySelectorAll("[data-page-link]").forEach((button) => {
-  button.onclick = () => selectPage(button.dataset.pageLink);
+  button.onclick = () => selectPage(button.dataset.pageLink, {focus:true});
 });
 document.addEventListener("keydown", (event) => {
   if ($("#sidebar").classList.contains("open")) return;
@@ -1540,8 +1592,6 @@ function openRelay(row, {role = "entry", method} = {}) {
   $("#relay-dialog").showModal();
 }
 
-$("#relay-advanced-entry").addEventListener("invalid", () => { $("#relay-advanced-entry").open = true; }, true);
-
 $("#add-relay").onclick = () => openRelay();
 for (const button of document.querySelectorAll("[data-open-receiver]")) {
   button.onclick = () => {
@@ -1623,7 +1673,10 @@ relayForm.onsubmit = async (event) => {
     $("#relay-dialog").close();
     toast(result.certificate_pending ? "درخواست صدور گواهی ثبت شد." : "مسیر ذخیره شد.");
     if (!$("#relay-method-back").hidden && currentPage !== "relays") selectPage("relays");
-    else await loadRelays();
+    if (currentPage === "relays") {
+      selectPanelView($("#relays"), "routes");
+      await loadRelays(true);
+    }
   } catch (error) { showError("#relay-form-error", error.message); }
   finally { button.disabled = false; }
 };
@@ -1633,7 +1686,7 @@ async function operateRelay(row, action, extra = {}) {
   try {
     const result = await api("relays", {name:row.name, action, ...extra});
     if (action === "profile") downloadJson(row.name + "-" + (row.transport || "https") + "-peer.json", result);
-    else await loadRelays();
+    else await loadRelays(true);
   } catch (error) { showError("#relay-error", error.message); }
 }
 
@@ -1646,6 +1699,23 @@ function addRelayInfo(container, title, detail, direction = "auto") {
   text.textContent = detail;
   line.append(heading, text);
   container.append(line);
+}
+
+const openRelayDisclosures = new Set();
+
+function relayDisclosure(row, key, title) {
+  const disclosure = document.createElement("details");
+  disclosure.className = "advanced relay-disclosure";
+  const id = row.name + ":" + key;
+  disclosure.open = openRelayDisclosures.has(id);
+  const summary = document.createElement("summary");
+  summary.textContent = title;
+  disclosure.append(summary);
+  disclosure.addEventListener("toggle", () => {
+    if (disclosure.open) openRelayDisclosures.add(id);
+    else openRelayDisclosures.delete(id);
+  });
+  return disclosure;
 }
 
 function relayCard(row, demo) {
@@ -1709,17 +1779,16 @@ function relayCard(row, demo) {
         (comparison.p50_ms == null ? "—" : comparison.p50_ms + " ms") + " · بار آزمون " + comparison.load_bytes + " B");
       if (row.selected !== route) listButton(entry, "اعمال برای اتصال‌های جدید", () => operateRelay(row, "select", {route}));
     }
-    body.append(list);
+    const checks = relayDisclosure(row, "checks", "آزمون‌ها و انتخاب مسیر");
+    checks.append(list);
+    body.append(checks);
     if (row.routes.length > 1 && !demo) {
       if (row.comparison?.status === "running") addRelayInfo(body, "مقایسه", "در حال اجرا");
       else listButton(actions, "مقایسهٔ مسیرها", () => operateRelay(row, "compare"));
       if (row.comparison?.status === "error") addRelayInfo(body, "مقایسه", "اندازه‌گیری ناموفق بود.");
     }
     if (row.history.length) {
-      const history = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.textContent = "نتایج اخیر پایش";
-      history.append(summary);
+      const history = relayDisclosure(row, "history", "نتایج اخیر پایش");
       for (const item of row.history.slice(-12).reverse()) {
         addRelayInfo(history, new Date(item.time * 1000).toLocaleTimeString("fa-IR"),
           Object.entries(item.tests).map(([route, result]) => routeNames[route] + " · " + (result.ok ? result.ms + " ms" : "خطا")).join(" | "));
@@ -1727,16 +1796,33 @@ function relayCard(row, demo) {
       body.append(history);
     }
   }
-  listButton(actions, "حذف مسیر", async () => {
+  if (actions.children.length) body.append(actions);
+  const maintenance = relayDisclosure(row, "maintenance", "نگهداری مسیر");
+  const controls = document.createElement("div");
+  controls.className = "inventory-actions";
+  listButton(controls, "حذف مسیر", async () => {
     if (await confirmAction("شنوندهٔ این مسیر بسته شود؟", {ok:"حذف", danger:true})) await operateRelay(row, "remove");
   });
-  body.append(actions);
+  maintenance.append(controls);
+  body.append(maintenance);
   return card;
 }
 
 let lastRelays;
-async function loadRelays() {
-  if (relayLoading || $("#relays").hidden) return;
+let relayReport;
+function renderRelayList() {
+  if (!relayReport) return;
+  const query = $("#relay-search").value.trim().toLowerCase();
+  const role = $("#relay-role-filter").value;
+  const rows = relayReport.rows.filter(row => (!role || row.role === role) &&
+    [row.name, row.domain, row.listen].join(" ").toLowerCase().includes(query));
+  const list = $("#relay-list");
+  list.replaceChildren(...rows.map(row => relayCard(row, relayReport.demo)));
+  if (!rows.length) addRelayInfo(list, relayReport.rows.length ? "مسیری با این فیلترها پیدا نشد." : "هنوز مسیری ثبت نشده است.", "");
+}
+$("#relay-search").oninput = $("#relay-role-filter").onchange = renderRelayList;
+async function loadRelays(force = false) {
+  if (relayLoading || $("#relays").hidden || $("#relays-routes").hidden) return;
   relayLoading = true;
   try {
     const data = await api("relays");
@@ -1754,11 +1840,10 @@ async function loadRelays() {
     if (progress.textContent !== summary) progress.textContent = summary;
     progress.classList.toggle("error", job?.status === "error");
     const hash = JSON.stringify(data);
-    if (hash === lastRelays) return;
+    relayReport = data;
+    if (hash === lastRelays || (!force && $("#relay-list").contains(document.activeElement))) return;
     lastRelays = hash;
-    const list = $("#relay-list");
-    list.replaceChildren(...data.rows.map(row => relayCard(row, data.demo)));
-    if (!data.rows.length) addRelayInfo(list, "هنوز مسیری ثبت نشده است.", "برای آزمایش، مسیر جدید بسازید.");
+    renderRelayList();
   } catch (error) { showError("#relay-error", error.message); }
   finally { relayLoading = false; }
 }
@@ -2182,13 +2267,17 @@ async function loadUpdates() {
 
 async function startUpdate(openPage = false) {
   if (updateSubmitting || updateModel?.check.status === "checking" || updateModel?.installation.status === "running") {
-    if (openPage) selectPage("updates");
+    if (openPage) {
+      selectPage("updates");
+      selectPanelView($("#updates"), "status");
+    }
     return;
   }
   updateSubmitting = true;
   updateCheck.disabled = true;
   if (openPage) {
     selectPage("updates");
+    selectPanelView($("#updates"), "status");
     $("#update-status").focus();
   }
   showError("#update-error");

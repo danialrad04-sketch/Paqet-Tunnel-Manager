@@ -42,6 +42,9 @@
       <button data-page="tunnels"><span data-icon="route"></span>تونل‌ها<span id="nav-count" class="nav-count" hidden></span></button>
       <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
       <button data-page="relays"><span data-icon="radar"></span>مسیرها و پایش</button>
+    </nav>
+    <div class="nav-label">مدیریت سرور</div>
+    <nav aria-label="مدیریت سرور">
       <button data-page="host"><span data-icon="server"></span>میزبان</button>
       <button data-page="servers"><span data-icon="archive"></span>سرورها و آرشیو</button>
       <button data-page="updates"><span data-icon="download"></span>به‌روزرسانی پنل</button>
@@ -72,78 +75,86 @@
     </header>
 
     <div class="content">
-      <!-- Hero: the tunnel path itself -->
-      <section id="hero" class="hero card" aria-labelledby="overview-title">
-        <div class="hero-copy">
-          <span class="chip"><span class="chip-dot"></span><b id="hero-region">موقعیت تعیین نشده</b></span>
-          <h1 id="overview-title">مرکز عملیات شبکه</h1>
-          <p id="hero-topology">در حال خواندن نقش‌های Paqet از تنظیمات میزبان…</p>
-          <div class="hero-actions">
-            <button class="btn primary" data-create><span data-icon="plus"></span>تونل جدید</button>
-            <button class="btn outline" type="button" data-open-receiver>گواهی خودکار</button>
-            <button class="btn outline" id="setup-help">راهنمای اتصال</button>
-            <button class="btn outline" data-page-link="host"><span data-icon="server"></span>وضعیت میزبان</button>
-          </div>
-        </div>
-        <div class="path-viz" role="group" aria-label="مسیر Paqet">
-          <div class="node node-local"><span class="node-icon" data-icon="server"></span><b>این میزبان</b><small id="path-local">—</small></div>
-          <div class="wire" aria-hidden="true"><i></i><i></i><i></i><span class="wire-label">KCP · raw socket</span></div>
-          <button class="node node-tunnel node-link" type="button" data-page-link="relays" aria-label="پایش مسیرها"><span class="node-icon" data-icon="tunnel"></span><b>Paqet</b><small id="path-count">—</small></button>
-          <div class="wire" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div class="node node-remote"><span class="node-icon" data-icon="globe"></span><b>همتا</b><small id="path-remote">—</small></div>
-        </div>
-      </section>
-
-      <section id="incident" class="alert destructive" hidden>
-        <span data-icon="alert"></span>
-        <div><strong id="incident-title"></strong><p id="incident-list"></p></div>
-        <button id="show-failed" class="btn outline sm">مشاهدهٔ تونل‌ها</button>
-      </section>
-
-      <div id="metrics" class="metrics">
-        <article class="card metric"><div class="metric-head"><span>همهٔ تونل‌ها</span><span class="metric-icon" data-icon="route"></span></div><strong id="total">—</strong><small class="muted">سرویس ثبت‌شده روی میزبان</small></article>
-        <article class="card metric ok"><div class="metric-head"><span>فعال</span><span class="metric-icon" data-icon="activity"></span></div><strong id="active">—</strong><small class="muted">سرویس در حال اجرا</small></article>
-        <article class="card metric warn"><div class="metric-head"><span>متوقف</span><span class="metric-icon" data-icon="pause"></span></div><strong id="inactive">—</strong><small class="muted">آمادهٔ شروع</small></article>
-        <article class="card metric bad"><div class="metric-head"><span>ناموفق</span><span class="metric-icon" data-icon="alert"></span></div><strong id="failed">—</strong><small class="muted">نیاز به بررسی گزارش</small></article>
-      </div>
-
-      <section id="telemetry" class="card telemetry">
-        <div class="card-head">
-          <div><h2>پایش زندهٔ میزبان</h2><p class="muted" id="telemetry-note">نمونه‌برداری هر ۱۰ ثانیه از سیستم‌عامل</p></div>
-          <span id="sample-state" class="badge neutral">در انتظار نمونه</span>
-        </div>
-        <div class="telemetry-grid">
-          <article class="gauge">
-            <div class="gauge-head"><span>پردازنده</span><strong id="cpu">—</strong></div>
-            <svg class="spark" id="cpu-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-fill"/><path class="spark-line"/></svg>
-            <meter id="cpu-meter" min="0" max="100" low="60" high="85" optimum="0" value="0" aria-label="مصرف پردازنده"></meter>
-          </article>
-          <article class="gauge">
-            <div class="gauge-head"><span>حافظه</span><strong id="memory">—</strong></div>
-            <svg class="spark" id="memory-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-fill"/><path class="spark-line"/></svg>
-            <meter id="memory-meter" min="0" max="100" low="70" high="90" optimum="0" value="0" aria-label="مصرف حافظه"></meter>
-          </article>
-          <article class="gauge traffic">
-            <div class="gauge-head"><label for="sample-interface">ترافیک رابط شبکه</label><select id="sample-interface" class="select sm" dir="ltr"></select></div>
-            <svg class="spark dual" id="net-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line rx"/><path class="spark-line tx"/></svg>
-            <div class="traffic-values">
-              <span><i class="key rx"></i>دریافت <b id="rx" dir="ltr">—</b></span>
-              <span><i class="key tx"></i>ارسال <b id="tx" dir="ltr">—</b></span>
+      <section class="page" id="overview">
+        <!-- Hero: the tunnel path itself -->
+        <section id="hero" class="hero card" aria-labelledby="overview-title">
+          <div class="hero-copy">
+            <span class="chip"><span class="chip-dot"></span><b id="hero-region">موقعیت تعیین نشده</b></span>
+            <h1 id="overview-title">مرکز عملیات شبکه</h1>
+            <p id="hero-topology">در حال خواندن نقش‌های Paqet از تنظیمات میزبان…</p>
+            <div class="hero-actions">
+              <button class="btn primary" data-create><span data-icon="plus"></span>تونل جدید</button>
+              <button class="btn outline" type="button" data-open-receiver>گواهی خودکار</button>
+              <button class="btn outline" id="setup-help">راهنمای اتصال</button>
+              <button class="btn outline" data-page-link="tunnels"><span data-icon="route"></span>فهرست تونل‌ها</button>
             </div>
-          </article>
+          </div>
+          <div class="path-viz" role="group" aria-label="مسیر Paqet">
+            <div class="node node-local"><span class="node-icon" data-icon="server"></span><b>این میزبان</b><small id="path-local">—</small></div>
+            <div class="wire" aria-hidden="true"><i></i><i></i><i></i><span class="wire-label">KCP · raw socket</span></div>
+            <button class="node node-tunnel node-link" type="button" data-page-link="relays" aria-label="پایش مسیرها"><span class="node-icon" data-icon="tunnel"></span><b>Paqet</b><small id="path-count">—</small></button>
+            <div class="wire" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="node node-remote"><span class="node-icon" data-icon="globe"></span><b>همتا</b><small id="path-remote">—</small></div>
+          </div>
+        </section>
+
+        <section id="incident" class="alert destructive" hidden>
+          <span data-icon="alert"></span>
+          <div><strong id="incident-title"></strong><p id="incident-list"></p></div>
+          <button id="show-failed" class="btn outline sm">مشاهدهٔ تونل‌ها</button>
+        </section>
+
+        <div id="metrics" class="metrics">
+          <article class="card metric"><div class="metric-head"><span>همهٔ تونل‌ها</span><span class="metric-icon" data-icon="route"></span></div><strong id="total">—</strong><small class="muted">سرویس ثبت‌شده روی میزبان</small></article>
+          <article class="card metric ok"><div class="metric-head"><span>فعال</span><span class="metric-icon" data-icon="activity"></span></div><strong id="active">—</strong><small class="muted">سرویس در حال اجرا</small></article>
+          <article class="card metric warn"><div class="metric-head"><span>متوقف</span><span class="metric-icon" data-icon="pause"></span></div><strong id="inactive">—</strong><small class="muted">آمادهٔ شروع</small></article>
+          <article class="card metric bad"><div class="metric-head"><span>ناموفق</span><span class="metric-icon" data-icon="alert"></span></div><strong id="failed">—</strong><small class="muted">نیاز به بررسی گزارش</small></article>
         </div>
+
+        <section id="telemetry" class="card telemetry">
+          <div class="card-head">
+            <div><h2>پایش زندهٔ میزبان</h2><p class="muted" id="telemetry-note">نمونه‌برداری هر ۱۰ ثانیه از سیستم‌عامل</p></div>
+            <span id="sample-state" class="badge neutral">در انتظار نمونه</span>
+          </div>
+          <div class="telemetry-grid">
+            <article class="gauge">
+              <div class="gauge-head"><span>پردازنده</span><strong id="cpu">—</strong></div>
+              <svg class="spark" id="cpu-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-fill"/><path class="spark-line"/></svg>
+              <meter id="cpu-meter" min="0" max="100" low="60" high="85" optimum="0" value="0" aria-label="مصرف پردازنده"></meter>
+            </article>
+            <article class="gauge">
+              <div class="gauge-head"><span>حافظه</span><strong id="memory">—</strong></div>
+              <svg class="spark" id="memory-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-fill"/><path class="spark-line"/></svg>
+              <meter id="memory-meter" min="0" max="100" low="70" high="90" optimum="0" value="0" aria-label="مصرف حافظه"></meter>
+            </article>
+            <article class="gauge traffic">
+              <div class="gauge-head"><label for="sample-interface">ترافیک رابط شبکه</label><select id="sample-interface" class="select sm" dir="ltr"></select></div>
+              <svg class="spark dual" id="net-spark" viewBox="0 0 120 32" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line rx"/><path class="spark-line tx"/></svg>
+              <div class="traffic-values">
+                <span><i class="key rx"></i>دریافت <b id="rx" dir="ltr">—</b></span>
+                <span><i class="key tx"></i>ارسال <b id="tx" dir="ltr">—</b></span>
+              </div>
+            </article>
+          </div>
+        </section>
+
       </section>
 
-      <section id="tunnels" class="card inventory">
+      <section id="tunnels" class="card inventory" hidden>
         <div class="card-head">
           <div><h2>تونل‌ها</h2><p class="muted">سرویس‌های Paqet روی این میزبان</p></div>
           <div class="inventory-actions">
             <button class="btn primary" data-create><span data-icon="plus"></span>افزودن تونل</button>
+          </div>
+        </div>
+        <details class="advanced inventory-more">
+          <summary>روش‌های دیگر و بازیابی<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <div class="inventory-actions">
             <button class="btn outline" id="open-yaml-create"><span data-icon="code"></span>ساخت از YAML</button>
             <button id="open-recovery" class="btn outline"><span data-icon="undo"></span>بازیابی</button>
             <button id="open-batch" class="btn outline"><span data-icon="upload"></span>راه‌اندازی گروهی</button>
           </div>
-        </div>
+        </details>
         <div class="filters">
           <label class="search"><span data-icon="search"></span><input id="query" type="search" placeholder="جست‌وجوی نام یا مقصد…" aria-label="جست‌وجوی تونل‌ها"><kbd>/</kbd></label>
           <select id="status" class="select" aria-label="فیلتر وضعیت"><option value="">همهٔ وضعیت‌ها</option><option value="active">فعال</option><option value="inactive">متوقف</option><option value="failed">ناموفق</option><option value="unregistered">بدون سرویس</option></select>
@@ -174,9 +185,14 @@
       </section>
 
       <!-- Host page -->
-      <section id="host" class="page" hidden>
+      <section id="host" class="page" data-sectioned hidden>
         <div class="page-head"><div><h1>میزبان</h1><p class="muted">مشخصات این سرور، موقعیت و وضعیت شبکه</p></div></div>
-        <div class="host-layout">
+        <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های میزبان">
+          <button type="button" class="btn" data-section-tab="summary" aria-controls="host-summary" aria-current="page">مشخصات</button>
+          <button type="button" class="btn" data-section-tab="network" aria-controls="host-network">شبکه و پورت‌ها</button>
+          <button type="button" class="btn" data-section-tab="settings" aria-controls="host-settings">موقعیت و تنظیمات</button>
+        </nav>
+        <div class="workspace-view" id="host-summary" data-section-view="summary">
           <article class="card">
             <div class="card-head"><div><h2>مشخصات</h2></div></div>
             <dl class="kv">
@@ -186,6 +202,15 @@
               <div><dt>آخرین همگام‌سازی</dt><dd id="updated">—</dd></div>
             </dl>
           </article>
+        </div>
+        <div class="workspace-view" id="host-network" data-section-view="network" hidden>
+        <article class="card">
+          <div class="card-head"><div><h2>وضعیت شبکه و سیستم</h2><p class="muted">رابط‌ها، جدول مسیر اصلی و پورت‌های شنود</p></div><button class="btn outline sm" id="load-report"><span data-icon="refresh"></span>تازه‌سازی</button></div>
+          <p class="error banner" id="report-error" role="alert" hidden></p>
+          <div id="host-report" class="card-body"></div>
+        </article>
+        </div>
+        <div class="workspace-view" id="host-settings" data-section-view="settings" hidden>
           <article class="card">
             <div class="card-head"><div><h2>موقعیت میزبان</h2><p class="muted">نقش پیش‌فرض تونل جدید بر اساس موقعیت انتخاب می‌شود.</p></div></div>
             <form id="region-form" class="card-body">
@@ -194,11 +219,6 @@
             </form>
           </article>
         </div>
-        <article class="card">
-          <div class="card-head"><div><h2>وضعیت شبکه و سیستم</h2><p class="muted">رابط‌ها، جدول مسیر اصلی و پورت‌های شنود</p></div><button class="btn outline sm" id="load-report"><span data-icon="refresh"></span>تازه‌سازی</button></div>
-          <p class="error banner" id="report-error" role="alert" hidden></p>
-          <div id="host-report" class="card-body"></div>
-        </article>
       </section>
 
 
@@ -403,12 +423,27 @@
         </section>
       </section>
 
-      <section id="relays" class="page" hidden>
+      <section id="relays" class="page" data-sectioned hidden>
         <div class="page-head"><div><h1>مسیرها و پایش</h1><p class="muted">مقایسهٔ Paqet، HTTPS و QUIC، پایش مقصد و مدیریت اتصال‌های جدید</p></div><div class="inventory-actions">
           <button class="btn outline" type="button" data-open-receiver>ساخت گیرنده با گواهی خودکار</button>
           <button id="add-relay" class="btn primary" type="button"><span data-icon="plus"></span>مسیر جدید</button>
         </div></div>
-        <details class="card route-help"><summary>راهنمای اتصال ایران و خارج</summary>
+        <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های مسیر و پایش">
+          <button type="button" class="btn" data-section-tab="routes" aria-controls="relays-routes" aria-current="page">مسیرها</button>
+          <button type="button" class="btn" data-section-tab="help" aria-controls="relays-help">راهنمای راه‌اندازی</button>
+        </nav>
+        <div class="workspace-view" id="relays-routes" data-section-view="routes">
+        <p id="relay-error" class="error banner" role="alert" hidden></p>
+        <p id="quic-install-hint" class="muted" hidden>برای فعال کردن مسیر QUIC، نصب‌کننده را روی هر دو میزبان با گزینهٔ <bdi>--with-quic</bdi> اجرا کنید.</p>
+        <p id="certificate-job" class="route-result" aria-live="polite" hidden></p>
+        <div class="card workspace-filters">
+          <label class="field">جست‌وجوی مسیر<input id="relay-search" type="search" placeholder="نام، دامنه یا آدرس شنود" autocomplete="off"></label>
+          <label class="field">نقش<select id="relay-role-filter"><option value="">همهٔ نقش‌ها</option><option value="entry">ورودی</option><option value="receiver">گیرنده</option></select></label>
+        </div>
+        <div id="relay-list" class="relay-list"></div>
+        </div>
+        <div class="workspace-view" id="relays-help" data-section-view="help" hidden>
+        <details class="card route-help" open><summary>راهنمای اتصال ایران و خارج</summary>
           <ol class="guide-steps">
             <li>در پنل خارج گیرندهٔ HTTPS روی TCP یا گیرندهٔ QUIC روی UDP بسازید. دامنه را به سرور خارج وصل کنید و صدور خودکار Let’s Encrypt را فعال بگذارید. مقصد را روی loopback خارج تنظیم کنید.</li>
             <li>فایل اتصال را از گیرنده بگیرید. در ایران یک ورودی TCP روی پورتی آزاد ثبت کنید و فایل را وارد کنید. برای مقایسه، شنوندهٔ Paqet همان سرویس را نیز با آدرس loopback ایران وارد کنید.</li>
@@ -416,18 +451,20 @@
             <li>برای انتقال پورت فعال، ابتدا شنوندهٔ Paqet را به یک پورت loopback منتقل کنید. سپس پورت عمومی را به ورودی این بخش اختصاص دهید. تغییر مسیر از این پس فقط اتصال‌های جدید را جابه‌جا می‌کند.</li>
           </ol>
           <p class="muted">این بخش جریان TCP سرویس‌هایی مثل Xray را عبور می‌دهد. فایل اتصال حاوی کلید است. برای انتقال فایل و تنظیمات از نشست پنل روی SSH یا شبکهٔ مدیریتی استفاده کنید.</p>
+          <p class="muted route-policy-help">گیرندهٔ ترکیبی QUIC و HTTPS هر دو مسیر را با یک دامنه راه می‌اندازد.</p>
         </details>
-        <p id="relay-error" class="error banner" role="alert" hidden></p>
-        <p class="muted route-policy-help">گیرندهٔ ترکیبی QUIC و HTTPS هر دو مسیر را با یک دامنه راه می‌اندازد. فایل اتصال آن را روی ایران وارد کنید تا با یک ورودی، هر دو مسیر آماده شوند.</p>
-        <p id="quic-install-hint" class="muted" hidden>برای فعال کردن مسیر QUIC، نصب‌کننده را روی هر دو میزبان با گزینهٔ <bdi>--with-quic</bdi> اجرا کنید.</p>
-        <p id="certificate-job" class="route-result" aria-live="polite" hidden></p>
-        <div id="relay-list" class="relay-list"></div>
+        </div>
       </section>
 
-      <section id="updates" class="page" hidden>
+      <section id="updates" class="page" data-sectioned hidden>
         <div class="page-head">
           <div><h1>به‌روزرسانی پنل</h1><p class="muted">نسخهٔ شاخهٔ <bdi>main</bdi> در GitHub</p></div>
         </div>
+        <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های به‌روزرسانی">
+          <button type="button" class="btn" data-section-tab="status" aria-controls="updates-status" aria-current="page">وضعیت و نصب</button>
+          <button type="button" class="btn" data-section-tab="changes" aria-controls="updates-changes">تغییرات نسخه</button>
+        </nav>
+        <div class="workspace-view" id="updates-status" data-section-view="status">
         <article class="card update-card">
           <div class="card-body update-command">
             <div class="update-command-copy">
@@ -447,32 +484,46 @@
           </div>
         </article>
         <p id="update-error" class="error banner" role="alert" hidden></p>
+        </div>
+        <div class="workspace-view" id="updates-changes" data-section-view="changes" hidden>
         <article class="card">
           <div class="card-head"><div><h2>تغییرات نسخه</h2><p id="update-changes-note" class="muted">تغییرات پس از بررسی GitHub نمایش داده می‌شوند.</p></div><a id="update-source" class="btn ghost sm" target="_blank" rel="noopener noreferrer" hidden><span data-icon="github"></span>مخزن</a></div>
           <ol id="update-changes" class="update-changes"></ol>
         </article>
+        </div>
       </section>
 
       <!-- Servers page -->
-      <section id="servers" class="page" hidden>
+      <section id="servers" class="page" data-sectioned hidden>
         <div class="page-head"><div><h1>سرورها و آرشیو</h1><p class="muted">دفتر پنل‌های دیگر و تونل‌های حذف‌شدهٔ قابل بازیابی</p></div></div>
+        <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های سرورها و آرشیو">
+          <button type="button" class="btn" data-section-tab="directory" aria-controls="servers-directory" aria-current="page">دفتر سرورها</button>
+          <button type="button" class="btn" data-section-tab="archive" aria-controls="servers-archive">آرشیو تونل‌ها</button>
+        </nav>
+        <div class="workspace-view" id="servers-directory" data-section-view="directory">
         <article class="card">
           <div class="card-head"><div><h2>دفتر سرورها</h2><p class="muted">آدرس پنل سرورهای دیگرتان را برای دسترسی سریع ذخیره کنید.</p></div></div>
-          <form id="hosts-form" class="form-grid card-body">
+          <div class="card-body"><details id="host-editor" class="advanced"><summary>افزودن یا ویرایش سرور<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <form id="hosts-form" class="form-grid">
             <label class="field">نام سرور<input name="label" required maxlength="64" placeholder="مثلاً فرانکفورت"></label>
             <label class="field">IPv4 پنل سرور<input name="address" required dir="ltr" placeholder="203.0.113.10"></label>
             <label class="field">پورت پنل<input type="number" name="port" min="1" max="65535" value="8765" required dir="ltr"></label>
             <label class="field">موقعیت<select name="region" class="select"><option value="">تعیین نشده</option><option value="ir">ایران</option><option value="foreign">خارج</option></select></label>
             <div class="inventory-actions wide"><button class="btn primary" type="submit">ذخیرهٔ سرور</button><button class="btn ghost" id="cancel-host-edit" type="reset" hidden>لغو ویرایش</button></div>
+          <p class="error wide" id="host-edit-error" role="alert" hidden></p>
           </form>
+          </details></div>
           <p class="error banner" id="hosts-error" role="alert" hidden></p>
           <ul id="hosts-list" class="admin-list"></ul>
         </article>
+        </div>
+        <div class="workspace-view" id="servers-archive" data-section-view="archive" hidden>
         <article class="card">
           <div class="card-head"><div><h2>آرشیو تونل‌ها</h2><p class="muted">تونل‌های حذف‌شده با تنظیمات کامل نگه‌داری می‌شوند.</p></div></div>
           <p class="error banner" id="archives-error" role="alert" hidden></p>
           <ul id="archives-list" class="admin-list"></ul>
         </article>
+        </div>
       </section>
     </div>
   </main>
@@ -526,6 +577,19 @@
             <label class="field">کلید مشترک<input name="key" type="password" dir="ltr" minlength="8" maxlength="128" autocomplete="off"></label>
           </div>
         </details>
+        <section id="forwards" class="forwards" hidden>
+          <label id="service-port-label" class="field">پورت سرویس روی سرور خارج<input name="service_port" type="number" min="1" max="65535" dir="ltr" placeholder="مثلاً 14105"><small class="muted">همین پورت روی ایران برای TCP باز می‌شود و به همان پورت روی خارج می‌رود.</small></label>
+          <details class="advanced">
+            <summary>تنظیمات SOCKS5<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+            <div class="form-grid"><label class="field">پورت SOCKS5<input name="socks" type="number" min="1" max="65535" dir="ltr" placeholder="اختیاری"></label><label class="field">IPv4 شنود SOCKS5<input name="socks_ip" value="127.0.0.1" dir="ltr"></label><label class="field">کاربر SOCKS5<input name="socks_user"></label><label class="field">رمز SOCKS5<input name="socks_password" type="password" autocomplete="new-password"></label></div>
+          </details>
+          <div class="forward-head"><h3>انتقال پورت</h3><button id="add-forward" type="button" class="btn outline sm"><span data-icon="plus"></span>افزودن قانون</button></div>
+          <div id="forward-rows"></div>
+          <p id="create-route-preview" class="route-flow" dir="ltr" aria-live="polite" hidden></p>
+        </section>
+        <details id="create-advanced" class="advanced">
+          <summary><span data-icon="sliders"></span>تنظیمات پیشرفته و اختیاری<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <div class="workspace-disclosures">
         <details class="advanced">
           <summary><span data-icon="route"></span>تنظیمات اختیاری تونل<span class="summary-chevron" data-icon="chevron-down"></span></summary>
           <div class="form-grid"><label class="field wide">نام تونل<input name="name" dir="ltr" maxlength="48" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{0,47}" placeholder="خودکار"></label>
@@ -547,16 +611,8 @@
           <label class="field">بافر TCP (بایت)<input name="tcpbuf" type="number" min="0" max="2147483647"></label>
           <label class="field">بافر UDP (بایت)<input name="udpbuf" type="number" min="0" max="2147483647"></label>
         </div></details>
-        <section id="forwards" class="forwards" hidden>
-          <label id="service-port-label" class="field">پورت سرویس روی سرور خارج<input name="service_port" type="number" min="1" max="65535" dir="ltr" placeholder="مثلاً 14105"><small class="muted">همین پورت روی ایران برای TCP باز می‌شود و به همان پورت روی خارج می‌رود.</small></label>
-          <details class="advanced">
-            <summary>تنظیمات SOCKS5<span class="summary-chevron" data-icon="chevron-down"></span></summary>
-            <div class="form-grid"><label class="field">پورت SOCKS5<input name="socks" type="number" min="1" max="65535" dir="ltr" placeholder="اختیاری"></label><label class="field">IPv4 شنود SOCKS5<input name="socks_ip" value="127.0.0.1" dir="ltr"></label><label class="field">کاربر SOCKS5<input name="socks_user"></label><label class="field">رمز SOCKS5<input name="socks_password" type="password" autocomplete="new-password"></label></div>
-          </details>
-          <div class="forward-head"><h3>انتقال پورت</h3><button id="add-forward" type="button" class="btn outline sm"><span data-icon="plus"></span>افزودن قانون</button></div>
-          <div id="forward-rows"></div>
-          <p id="create-route-preview" class="route-flow" dir="ltr" aria-live="polite" hidden></p>
-        </section>
+          </div>
+        </details>
       </fieldset>
       <section id="guided-review" class="guided-review" aria-labelledby="guided-review-title" hidden>
         <div class="guided-review-head"><span data-icon="check"></span><h3 id="guided-review-title" tabindex="-1">بازبینی قبل از ساخت</h3></div>
@@ -590,71 +646,87 @@
     <button type="button" class="btn ghost icon" data-close aria-label="بستن"><span data-icon="close"></span></button>
   </div>
   <div class="modal-body">
-    <div class="inventory-actions"><button class="btn outline" id="edit-config"><span data-icon="code"></span>ویرایش کامل YAML</button><button class="btn outline" id="edit-forward"><span data-icon="arrow-right"></span>ویرایش انتقال پورت</button><button class="btn outline" id="export-peer"><span data-icon="download"></span>دریافت فایل اتصال کلاینت</button></div>
-    <div class="inventory-actions">
-      <button class="btn outline" id="config-history"><span data-icon="history"></span>تاریخچه و بازیابی</button>
-      <button class="btn outline" id="config-rotation"><span data-icon="key"></span>ساخت جفت با کلید تازه</button>
-      <button class="btn outline" id="export-recovery"><span data-icon="download"></span>دریافت فایل بازیابی</button>
-      <button class="btn outline" id="share-diagnostic"><span data-icon="file"></span>گزارش قابل‌اشتراک</button>
-    </div>
-    <div class="service-actions">
-      <button class="btn outline sm" data-action="start"><span data-icon="play"></span>شروع</button>
-      <button class="btn outline sm" data-action="stop"><span data-icon="stop"></span>توقف</button>
-      <button class="btn outline sm" data-action="restart"><span data-icon="refresh"></span>راه‌اندازی مجدد</button>
-      <button class="btn outline sm" id="autostart"></button>
-    </div>
-    <dl id="detail-facts" class="detail-facts"></dl>
-    <section id="detail-forwards" hidden><h3>انتقال پورت</h3><ul id="forward-list" dir="ltr"></ul></section>
-    <details id="tuning" class="advanced">
-      <summary><span data-icon="sliders"></span>ویرایش تنظیمات KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary>
-      <form id="tune-form">
-        <div class="form-grid three">
-          <label class="field">حالت KCP<select name="mode" class="select"><option value="">حفظ حالت فعلی</option><option>normal</option><option>fast</option><option>fast2</option><option>fast3</option><option>manual</option></select></label>
-          <label class="field">MTU<input name="mtu" dir="ltr" type="number" min="50" max="1500" required></label>
-          <label class="field">تعداد اتصال<input name="conn" dir="ltr" type="number" min="1" max="256" required></label>
+    <div data-sectioned class="workspace-view">
+      <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های جزئیات تونل">
+        <button type="button" class="btn" data-section-tab="summary" aria-controls="detail-summary" aria-current="page">وضعیت</button>
+        <button type="button" class="btn" data-section-tab="configuration" aria-controls="detail-configuration">پیکربندی</button>
+        <button type="button" class="btn" data-section-tab="checks" aria-controls="detail-checks">آزمون و گزارش</button>
+        <button type="button" class="btn" data-section-tab="maintenance" aria-controls="detail-maintenance">نگهداری</button>
+      </nav>
+      <div class="workspace-view" id="detail-summary" data-section-view="summary">
+        <div class="service-actions">
+          <button class="btn outline sm" data-action="start"><span data-icon="play"></span>شروع</button>
+          <button class="btn outline sm" data-action="stop"><span data-icon="stop"></span>توقف</button>
+          <button class="btn outline sm" data-action="restart"><span data-icon="refresh"></span>راه‌اندازی مجدد</button>
+          <button class="btn outline sm" id="autostart"></button>
         </div>
-        <details class="advanced"><summary>بافر شبکه و سطح گزارش</summary><div class="form-grid">
-          <label class="field">بافر PCAP (بایت)<input name="sockbuf" type="number" min="0" max="104857600" placeholder="پیش‌فرض هسته"></label>
-          <p class="muted hint wide">در هستهٔ رسمی alpha.21 اندازهٔ بافر دریافت را با PCAP تنظیم کنید. فیلدهای tcpbuf و udpbuf برای نسخه‌های سازگاری هستند که این گزینه‌ها را می‌خوانند.</p>
-          <label class="field">بافر TCP (بایت)<input name="tcpbuf" type="number" min="0" max="2147483647" placeholder="پیش‌فرض هسته"></label>
-          <label class="field">بافر UDP (بایت)<input name="udpbuf" type="number" min="0" max="2147483647" placeholder="پیش‌فرض هسته"></label>
-          <label class="field">سطح گزارش<select name="level"><option value="">پیش‌فرض هسته</option><option>none</option><option>debug</option><option>info</option><option>warn</option><option>error</option><option>fatal</option></select></label>
-        </div></details>
-        <details class="advanced"><summary>پارامترهای دستی KCP، بافر و FEC<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid" id="advanced-kcp"></div></details>
-        <p class="muted hint">اعمال تنظیمات، سرویس فعال را راه‌اندازی مجدد می‌کند.</p>
-        <button class="btn primary sm" type="submit"><span data-icon="check"></span>ذخیرهٔ تنظیمات</button>
-      </form>
-    </details>
-    <div class="tool-row">
-      <section id="diagnostic" hidden>
-        <button class="btn outline sm" id="check-route"><span data-icon="radar"></span>پیش‌بررسی IPv4 و MTU</button>
-      </section>
-      <button class="btn outline sm" id="refresh-network" hidden><span data-icon="network"></span>بازتشخیص تنظیمات شبکه</button>
-      <button class="btn outline sm" id="restore" hidden><span data-icon="undo"></span>بازگردانی تنظیمات قبلی</button>
+        <dl id="detail-facts" class="detail-facts"></dl>
+      </div>
+      <div class="workspace-view" id="detail-configuration" data-section-view="configuration" hidden>
+        <div class="inventory-actions"><button class="btn outline" id="edit-config"><span data-icon="code"></span>ویرایش کامل YAML</button><button class="btn outline" id="edit-forward"><span data-icon="arrow-right"></span>ویرایش انتقال پورت</button><button class="btn outline" id="export-peer"><span data-icon="download"></span>دریافت فایل اتصال کلاینت</button></div>
+        <section id="detail-forwards" hidden><h3>انتقال پورت</h3><ul id="forward-list" dir="ltr"></ul></section>
+        <details id="tuning" class="advanced">
+          <summary><span data-icon="sliders"></span>ویرایش تنظیمات KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <form id="tune-form">
+            <div class="form-grid three">
+              <label class="field">حالت KCP<select name="mode" class="select"><option value="">حفظ حالت فعلی</option><option>normal</option><option>fast</option><option>fast2</option><option>fast3</option><option>manual</option></select></label>
+              <label class="field">MTU<input name="mtu" dir="ltr" type="number" min="50" max="1500" required></label>
+              <label class="field">تعداد اتصال<input name="conn" dir="ltr" type="number" min="1" max="256" required></label>
+            </div>
+            <details class="advanced"><summary>بافر شبکه و سطح گزارش</summary><div class="form-grid">
+              <label class="field">بافر PCAP (بایت)<input name="sockbuf" type="number" min="0" max="104857600" placeholder="پیش‌فرض هسته"></label>
+              <p class="muted hint wide">در هستهٔ رسمی alpha.21 اندازهٔ بافر دریافت را با PCAP تنظیم کنید. فیلدهای tcpbuf و udpbuf برای نسخه‌های سازگاری هستند که این گزینه‌ها را می‌خوانند.</p>
+              <label class="field">بافر TCP (بایت)<input name="tcpbuf" type="number" min="0" max="2147483647" placeholder="پیش‌فرض هسته"></label>
+              <label class="field">بافر UDP (بایت)<input name="udpbuf" type="number" min="0" max="2147483647" placeholder="پیش‌فرض هسته"></label>
+              <label class="field">سطح گزارش<select name="level"><option value="">پیش‌فرض هسته</option><option>none</option><option>debug</option><option>info</option><option>warn</option><option>error</option><option>fatal</option></select></label>
+            </div></details>
+            <details class="advanced"><summary>پارامترهای دستی KCP، بافر و FEC<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid" id="advanced-kcp"></div></details>
+            <p class="muted hint">اعمال تنظیمات، سرویس فعال را راه‌اندازی مجدد می‌کند.</p>
+            <button class="btn primary sm" type="submit"><span data-icon="check"></span>ذخیرهٔ تنظیمات</button>
+          </form>
+        </details>
+      </div>
+      <div class="workspace-view" id="detail-checks" data-section-view="checks" hidden>
+        <div class="tool-row">
+          <section id="diagnostic" hidden>
+            <button class="btn outline sm" id="check-route"><span data-icon="radar"></span>پیش‌بررسی IPv4 و MTU</button>
+          </section>
+          <button class="btn outline sm" id="refresh-network" hidden><span data-icon="network"></span>بازتشخیص تنظیمات شبکه</button>
+        </div>
+        <section id="core-probe-section" class="advanced probe-box" hidden>
+          <div class="tool-row"><button class="btn outline sm" id="core-probe" type="button"><span data-icon="activity"></span>آزمون پاسخ هستهٔ KCP</button></div>
+          <p class="muted">پاسخ همتای Paqet در بیرون، مستقل از برنامهٔ مقصد و قانون فوروارد</p>
+          <p id="core-probe-result" role="status"></p>
+        </section>
+        <p id="route-result" class="route-result" aria-live="polite"></p>
+        <section id="probe-section" hidden class="advanced probe-box">
+          <label class="field">آزمون پاسخ TLS از ورودی TCP کلاینت<select id="probe-listen" dir="ltr"></select></label>
+          <p class="muted">برای مقصدی که TLS دارد. نتیجه، پاسخ سرویس را می‌سنجد و هویت گواهی را بررسی نمی‌کند.</p>
+          <div class="tool-row"><button class="btn outline sm" id="probe-now">آزمون اکنون</button><label><input type="checkbox" id="probe-live"> تکرار هر ۳۰ ثانیه تا بستن جزئیات</label></div>
+          <p id="probe-result" role="status"></p>
+        </section>
+        <div id="log-head" class="forward-head"><h3>گزارش سرویس</h3><button id="reload-logs" class="btn ghost sm"><span data-icon="refresh"></span>تازه‌سازی</button></div>
+        <pre id="logs" class="terminal" dir="ltr"></pre>
+      </div>
+      <div class="workspace-view" id="detail-maintenance" data-section-view="maintenance" hidden>
+        <div class="inventory-actions">
+          <button class="btn outline" id="config-history"><span data-icon="history"></span>تاریخچه و بازیابی</button>
+          <button class="btn outline" id="config-rotation"><span data-icon="key"></span>ساخت جفت با کلید تازه</button>
+          <button class="btn outline" id="export-recovery"><span data-icon="download"></span>دریافت فایل بازیابی</button>
+          <button class="btn outline" id="share-diagnostic"><span data-icon="file"></span>گزارش قابل‌اشتراک</button>
+        </div>
+          <button class="btn outline sm" id="restore" hidden><span data-icon="undo"></span>بازگردانی تنظیمات قبلی</button>
+        <details id="archive-control" class="danger-zone" hidden>
+          <summary><span data-icon="trash"></span>حذف و انتقال به آرشیو<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <form id="archive-form">
+            <p class="muted">سرویس متوقف می‌شود و فایل‌هایش از فهرست فعال کنار می‌روند. از بخش آرشیو قابل بازیابی است.</p>
+            <label class="field">برای تأیید، نام دقیق تونل را بنویسید<input name="confirmation" required dir="ltr" autocomplete="off"></label>
+            <button class="btn destructive sm" type="submit"><span data-icon="archive"></span>حذف و آرشیو تونل</button>
+          </form>
+        </details>
+      </div>
     </div>
-    <section id="core-probe-section" class="advanced probe-box" hidden>
-      <div class="tool-row"><button class="btn outline sm" id="core-probe" type="button"><span data-icon="activity"></span>آزمون پاسخ هستهٔ KCP</button></div>
-      <p class="muted">پاسخ همتای Paqet در بیرون، مستقل از برنامهٔ مقصد و قانون فوروارد</p>
-      <p id="core-probe-result" role="status"></p>
-    </section>
-    <p id="route-result" class="route-result" aria-live="polite"></p>
-    <section id="probe-section" hidden class="advanced probe-box">
-      <label class="field">آزمون پاسخ TLS از ورودی TCP کلاینت<select id="probe-listen" dir="ltr"></select></label>
-      <p class="muted">برای مقصدی که TLS دارد. نتیجه، پاسخ سرویس را می‌سنجد و هویت گواهی را بررسی نمی‌کند.</p>
-      <div class="tool-row"><button class="btn outline sm" id="probe-now">آزمون اکنون</button><label><input type="checkbox" id="probe-live"> تکرار هر ۳۰ ثانیه تا بستن جزئیات</label></div>
-      <p id="probe-result" role="status"></p>
-    </section>
-    <div id="log-head" class="forward-head"><h3>گزارش سرویس</h3><button id="reload-logs" class="btn ghost sm"><span data-icon="refresh"></span>تازه‌سازی</button></div>
-    <pre id="logs" class="terminal" dir="ltr"></pre>
     <p id="detail-error" class="error banner" role="alert" hidden></p>
-    <details id="archive-control" class="danger-zone" hidden>
-      <summary><span data-icon="trash"></span>حذف و انتقال به آرشیو<span class="summary-chevron" data-icon="chevron-down"></span></summary>
-      <form id="archive-form">
-        <p class="muted">سرویس متوقف می‌شود و فایل‌هایش از فهرست فعال کنار می‌روند. از بخش آرشیو قابل بازیابی است.</p>
-        <label class="field">برای تأیید، نام دقیق تونل را بنویسید<input name="confirmation" required dir="ltr" autocomplete="off"></label>
-        <button class="btn destructive sm" type="submit"><span data-icon="archive"></span>حذف و آرشیو تونل</button>
-      </form>
-    </details>
   </div>
 </dialog>
 <dialog id="forward-dialog" data-dialog-icon="arrow-right" aria-label="ویرایش انتقال پورت"><form id="forward-form"><div class="modal-head"><h2>قوانین انتقال کلاینت</h2><button type="button" class="btn ghost icon" data-close aria-label="بستن"><span data-icon="close"></span></button></div><div class="modal-body">
