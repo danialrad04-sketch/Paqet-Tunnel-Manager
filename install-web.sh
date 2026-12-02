@@ -135,7 +135,7 @@ if [[ -x $quic_python ]]; then
 fi
 install -m 0644 "$source_dir"/web/{panel,relay,operations,recovery,quic_transport,acme,updates,gaming_dns,dns_link,dns_activation,dns_catalog,dns_cache,dns_game,dns_ops}.py /opt/paqet-panel/
 install -m 0755 "$source_dir"/web/{packet-rules,update-panel}.sh /opt/paqet-panel/
-install -m 0644 "$source_dir"/web/static/dns-check.py "$source_dir"/web/static/*.html "$source_dir"/web/static/*.css "$source_dir"/web/static/*.js /opt/paqet-panel/static/
+install -m 0644 "$source_dir"/web/static/dns-check.py "$source_dir"/web/static/activation-core.webp "$source_dir"/web/static/*.html "$source_dir"/web/static/*.css "$source_dir"/web/static/*.js /opt/paqet-panel/static/
 install -m 0644 "$source_dir"/web/static/fonts/* /opt/paqet-panel/static/fonts/
 if [[ ! -e /etc/paqet-panel/token ]]; then
     (umask 077; /usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(40))' > /etc/paqet-panel/token)

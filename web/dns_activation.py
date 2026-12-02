@@ -4,12 +4,13 @@ import base64
 import binascii
 import json
 import hmac
-import hashlib
 import html
 import re
 import secrets
 import ssl
 import time
+from pathlib import Path
+from string import Template
 
 import acme
 import panel as p
@@ -21,31 +22,23 @@ DOH = re.compile(rb"(GET|POST) /dns-query(?:/([a-f0-9]{64}))?(?:\?dns=([A-Za-z0-
 MAX_QUERY = 4096
 FORM_KEY = secrets.token_bytes(32)
 FORM_LIFETIME = 600
-PAGE = """<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>فعال‌سازی DNS</title>
-<style>body{{margin:0;padding:24px;background:#0b0c11;color:#e9fff9;font:16px/1.85 system-ui}}
-main{{max-width:440px;margin:9vh auto;padding:26px;background:#121a20;border:1px solid #264039;border-radius:20px}}
-h1{{font-size:25px;margin:0 0 12px}}p{{color:#bae2d6}}code{{display:block;direction:ltr;text-align:right;font-size:19px}}
-button{{color:#091a15;background:#67e7c7;padding:12px 18px;font:inherit;border:0;border-radius:9px;cursor:pointer}}</style>
-<main><h1>{title}</h1><p>{message}</p>{details}{form}</main></html>"""
+STATIC = Path(__file__).with_name("static")
+PAGE = Template((STATIC / "activation.html").read_text(encoding="utf-8"))
+ASSETS = {
+    b"/portal/style.css": ("activation.css", "text/css; charset=utf-8"),
+    b"/portal/app.js": ("activation.js", "text/javascript; charset=utf-8"),
+    b"/portal/core.webp": ("activation-core.webp", "image/webp"),
+    b"/portal/vazirmatn.woff2": ("fonts/vazirmatn.woff2", "font/woff2"),
+}
+TEST = re.compile(rb"POST /activate/([a-f0-9]{64})/test HTTP/1\.[01]\r\n")
 
-# Query example.org A through this browser's HTTPS connection. Use a fresh ID per run.
-PORTAL_JS = """document.getElementById('check').onclick=async function(){
-  const output=document.getElementById('result');
-  this.disabled=true;
-  const query=Uint8Array.from([0,0,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,111,114,103,0,0,1,0,1]);
-  crypto.getRandomValues(query.subarray(0,2));
-  const start=performance.now();
-  try{
-    const reply=await fetch('/dns-query',{method:'POST',headers:{'Content-Type':'application/dns-message'},body:query,cache:'no-store'});
-    if(reply.status===403) throw Error('IP این اتصال اجازهٔ استفاده از DNS را ندارد.');
-    if(!reply.ok) throw Error('پاسخ HTTP '+reply.status);
-    const packet=new Uint8Array(await reply.arrayBuffer());
-    if(packet.length<12 || packet[0]!==query[0] || packet[1]!==query[1] || !(packet[2]&128) || (packet[3]&15) || !(packet[6]||packet[7])) throw Error('پاسخ DNS معتبر دریافت نشد.');
-    output.textContent='پاسخ DNS از شبکهٔ فعلی در '+Math.round(performance.now()-start)+' ms دریافت شد.';
-  }catch(error){output.textContent=error.message;}finally{this.disabled=false;}
-};"""
-SCRIPT_HASH = base64.b64encode(hashlib.sha256(PORTAL_JS.encode()).digest()).decode()
+
+async def send(writer, status, kind, body, *, cache="no-store", policy=""):
+    headers = (f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n"
+               f"Cache-Control: {cache}\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
+               f"{policy}Connection: close\r\n\r\n").encode("ascii")
+    writer.write(headers + body)
+    await asyncio.wait_for(writer.drain(), 3)
 
 
 def context(domain):
@@ -57,32 +50,33 @@ def context(domain):
     return result
 
 
-async def respond(writer, title, message, *, address="", client="", days=None, proof="", portal=None, status="200 OK"):
-    details = ''
-    if days is not None:
-        details = f'<p>زمان باقی‌مانده: {days} روز</p>'
-    if portal and "registered" in portal:
-        registered = "ثبت شده" if portal["registered"] else "نیازمند ثبت"
-        expiry = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(portal["expires"]))
-        details += f'<p>پلن {html.escape(portal["plan"])} · IP {registered}</p><p>پایان اشتراک <code>{expiry}</code></p>'
-        if portal.get("secondary"):
-            details += f'<p>DNS دوم <code>{html.escape(portal["secondary"])}</code></p>'
-    if address:
-        details += f'<p>DNS اصلی <code>{html.escape(address)}</code></p>'
-    if client:
-        details += f'<p>IP فعلی <code>{html.escape(client)}</code></p>'
-    button = (f'<form method="post"><input type="hidden" name="proof" value="{proof}">'
-              '<button type="submit">ثبت IP فعلی</button></form>') if proof else ''
-    if portal and "registered" in portal:
-        button += ('<p><button id="check" type="button">آزمون DNS از همین مرورگر (DoH)</button></p>'
-                   '<p role="status" id="result"></p><script>' + PORTAL_JS + '</script>')
-    body = PAGE.format(title=html.escape(title), message=html.escape(message), details=details, form=button).encode()
-    headers = (f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(body)}\r\n"
-               "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n"
-               f"Content-Security-Policy: connect-src 'self'; script-src 'sha256-{SCRIPT_HASH}'; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'\r\n"
-               "Connection: close\r\n\r\n").encode("ascii")
-    writer.write(headers + body)
-    await asyncio.wait_for(writer.drain(), 3)
+async def respond(writer, title, message, *, client="", proof="", portal=None, status="200 OK"):
+    report = portal or {}
+    registered = report.get("registered", False)
+    expiry = time.gmtime(report["expires"]) if report.get("expires") else None
+    register = ""
+    if registered:
+        register = '<p>این شبکه برای اشتراک شما آمادهٔ استفاده است.</p>'
+    elif proof and report.get("can_register", True):
+        register = (f'<form method="post" data-registration><input type="hidden" name="proof" value="{proof}">'
+                    '<button type="submit" class="button primary">ثبت IP فعلی</button></form>')
+    elif portal:
+        register = '<p>برای ثبت IP از لینک ورودی اصلی استفاده کن.</p>'
+    recovery = '<a class="button secondary recovery" href="">بازگشت به صفحهٔ فعال‌سازی</a>' if status == "403 Forbidden" or status == "409 Conflict" else ""
+    fields = dict(title=title, message=message, client=client, plan=report.get("plan", ""),
+                  expiry=time.strftime("%Y-%m-%d %H:%M UTC", expiry) if expiry else "",
+                  expiry_iso=time.strftime("%Y-%m-%dT%H:%M:%SZ", expiry) if expiry else "",
+                  remaining=f"{report['days']} روز" if "days" in report else "",
+                  address=report.get("address", ""), secondary=report.get("secondary", ""), doh=report.get("doh", ""),
+                  customer_hidden="" if portal else "hidden",
+                  secondary_hidden="" if report.get("secondary") else "hidden",
+                  doh_hidden="" if report.get("doh") else "hidden",
+                  state_class="ready" if registered else "", state_label="IP ثبت شده" if registered else "در انتظار ثبت IP")
+    body = PAGE.substitute({key: html.escape(value) for key, value in fields.items()},
+                           register=register, recovery=recovery).encode()
+    policy = ("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+              "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'\r\n")
+    await send(writer, status, "text/html; charset=utf-8", body, policy=policy)
 
 
 def header(lines, name):
@@ -114,7 +108,7 @@ async def valid_form(reader, headers, token, client, origin):
 
 
 async def doh(service, reader, writer, match, headers, client):
-    method, token, encoded = match.groups()
+    method, token, encoded = match
     auth = {"credential": token.decode()} if token else {}
     profile = service.authorize(client, **auth)
     status, payload = "403 Forbidden", b""
@@ -149,6 +143,12 @@ async def handle(service, reader, writer):
         request = lines[0] + b"\r\n"
         origin = service.activation_base()
         client = writer.get_extra_info("peername")[0]
+        parts = request.split()
+        if origin and len(parts) == 3 and parts[0] == b"GET" and parts[2] in (b"HTTP/1.0", b"HTTP/1.1") and parts[1] in ASSETS:
+            filename, kind = ASSETS[parts[1]]
+            body = (STATIC / filename).read_bytes()
+            await send(writer, "200 OK", kind, body, cache="public, max-age=3600")
+            return
         if origin and request == b"GET /node/snapshot HTTP/1.1\r\n":
             key = service.state.get("node_key")
             allowed = key and secrets.compare_digest(header(lines[1:], b"authorization"), ("Bearer " + key).encode())
@@ -164,7 +164,17 @@ async def handle(service, reader, writer):
             await asyncio.wait_for(writer.drain(), 3)
             return
         if origin and (query := DOH.fullmatch(request)):
-            await doh(service, reader, writer, query, lines[1:], client)
+            await doh(service, reader, writer, query.groups(), lines[1:], client)
+            return
+        if origin and (test := TEST.fullmatch(request)):
+            try:
+                report = await service.enroll(test[1].decode("ascii"), client, False)
+            except p.Problem:
+                report = {}
+            if not report.get("registered"):
+                await send(writer, "403 Forbidden", "application/dns-message", b"")
+                return
+            await doh(service, reader, writer, (b"POST", None, None), lines[1:], client)
             return
         match = ROUTE.fullmatch(request)
         if not match or not origin:
@@ -175,11 +185,10 @@ async def handle(service, reader, writer):
             await respond(writer, "درخواست پذیرفته نشد", "لینک اصلی را دوباره از همین اینترنت باز کنید و IP را ثبت کنید.", status="403 Forbidden")
             return
         report = await service.enroll(token.decode("ascii"), client, method == b"POST")
-        await respond(writer, "IP ثبت شد" if method == b"POST" else "فعال‌سازی DNS اختصاصی",
-                      "DNS زیر را در تنظیمات دستگاه وارد کنید." if method == b"POST" else
-                      "گوشی و دستگاه بازی را به یک اینترنت مشترک وصل کنید. سپس IP فعلی را ثبت کنید.",
-                      portal=report, address=report["address"], client=client, days=report["days"],
-                      proof=form_proof(token, client, int(time.time())) if method == b"GET" else "")
+        await respond(writer, "DNS اختصاصی بازی",
+                      "IP ثبت شد. حالا DNS را روی دستگاه تنظیم کن و اتصال را بیازمای." if method == b"POST" else
+                      "شبکه‌ات را ثبت کن، DNS را روی دستگاه تنظیم کن و اتصال را همین‌جا بررسی کن.",
+                      portal=report, client=client, proof=form_proof(token, client, int(time.time())))
     except p.Problem as error:
         try:
             await respond(writer, "ثبت IP انجام نشد", str(error), status="409 Conflict")

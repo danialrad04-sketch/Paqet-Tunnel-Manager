@@ -2411,6 +2411,7 @@ function renderGamingDNS(data, updateSettings = false) {
   const rows = $("#dns-customers");
   rows.replaceChildren();
   $("#dns-empty").hidden = Boolean(customers.length);
+  $("#dns-delivery-help").hidden = Boolean(data.activation || !customers.length || data.ops?.replica);
   for (const row of customers) {
     const status = !row.enabled ? "تعلیق‌شده" : row.expired ? "منقضی" : "فعال";
     const addresses = [...new Set([...row.addresses, row.activation_ip].filter(Boolean))];
@@ -2425,7 +2426,9 @@ function renderGamingDNS(data, updateSettings = false) {
     if (data.activation) listButton(line, "ابطال لینک ثبت و DoH", async () => {
       if (await confirmAction("لینک‌های تحویل‌شده به این مشتری باطل شوند؟", {ok:"ابطال", danger:true})) await changeDNSCustomer("revoke", row);
     });
-    if (settings.address) listButton(line, "دانلود راهنمای اتصال", async () => downloadDNSGuide(row));
+    if (data.activation && !data.ops?.replica && row.enabled && !row.expired) {
+      listButton(line, "کپی لینک فعال‌سازی", async () => copyDNSActivation(row));
+    }
     listButton(line, "حذف", async () => {
       if (await confirmAction("دسترسی این مشتری حذف شود؟", {ok:"حذف", danger:true})) await changeDNSCustomer("delete", row);
     });
@@ -2620,32 +2623,31 @@ async function changeDNSCustomer(action, customer) {
   catch (error) { showError("#dns-error", error.message); }
 }
 
-async function downloadDNSGuide(customer) {
-  let link, doh;
+const activationLinkDialog = $("#dns-link-dialog");
+const activationLinkField = $("#dns-link-value");
+activationLinkDialog.addEventListener("close", () => { activationLinkField.value = ""; });
+
+async function copyDNSActivation(customer) {
+  showError("#dns-error");
   try {
-    if (dnsReport.activation) ({url:link, doh} = await api("gaming-dns", {action:"activation-link", id:customer.id}));
-  } catch (error) { showError("#dns-error", error.message); return; }
-  const remaining = Math.max(0, Math.ceil((customer.expires - Date.now() / 1000) / 3600));
-  const expiry = new Intl.DateTimeFormat("fa-IR", {timeZone:"Asia/Tehran", dateStyle:"short", timeStyle:"medium"});
-  const content = [
-    "راهنمای DNS گیمینگ",
-    "اشتراک " + customer.label,
-    "DNS اصلی " + dnsReport.settings.address,
-    ...(dnsReport.settings.secondary ? ["DNS دوم " + dnsReport.settings.secondary] : []),
-    "اعتبار تا " + expiry.format(new Date(customer.expires * 1000)) + " به وقت تهران",
-    "زمان باقی‌مانده " + digits.format(Math.floor(remaining / 24)) + " روز و " + digits.format(remaining % 24) + " ساعت",
-    ...(link ? ["لینک ثبت IP " + link, "گوشی و دستگاه بازی را به یک اینترنت مشترک وصل کنید. لینک ثبت IP را در گوشی باز کنید."] : []),
-    ...(doh ? ["DoH اختصاصی مشترک " + doh, "برای دروازهٔ بازی و HTTPS همچنان IP اتصال را ثبت کنید."] : []),
-    "",
-    "در تنظیمات شبکهٔ کنسول، رایانه یا روتر، DNS دستی را انتخاب کنید و نشانی بالا را وارد کنید.",
-    "اگر اینترنت یا IPv4 عمومی شما تغییر کرد، نشانی تازه را برای مدیر سرویس بفرستید.",
-    "برای ارزیابی، ورود یا فروشگاه بازی موردنظر را باز کنید.",
-  ].join("\n");
-  const download = document.createElement("a");
-  download.download = "gaming-dns-setup.txt";
-  download.href = URL.createObjectURL(new Blob([content], {type:"text/plain;charset=utf-8"}));
-  download.click();
-  setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+    const {url} = await api("gaming-dns", {action:"activation-link", id:customer.id});
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("لینک فعال‌سازی کپی شد.");
+      return;
+    } catch {
+      // The panel may be served over plain HTTP, where the clipboard API is unavailable.
+    }
+    activationLinkField.value = url;
+    activationLinkDialog.showModal();
+    activationLinkField.select();
+    if (document.execCommand("copy")) {
+      activationLinkDialog.close();
+      toast("لینک فعال‌سازی کپی شد.");
+    }
+  } catch (error) {
+    showError("#dns-error", error.message);
+  }
 }
 
 const dnsOpLabels = {packages:"تغییر بسته‌های فعال", save:"ثبت یا تمدید", toggle:"تغییر وضعیت", delete:"حذف مشترک", revoke:"ابطال لینک",

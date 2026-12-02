@@ -130,3 +130,49 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
         sockets[0].close()
         await asyncio.sleep(0)
         self.assertEqual((await dns.asyncquery.udp(query, "127.0.0.1", port=ports[1])).answer[0][0].address, "1.1.1.1")
+
+    async def test_activation_page_and_connection_test_use_same_subscription(self):
+        import dns.message
+
+        service = self.service
+        urls = await service.activation_link(self.key)
+        token = urls["url"].rsplit("/", 1)[1]
+        listener = await asyncio.start_server(service.activation, "127.0.0.1", 0)
+        self.addCleanup(listener.close)
+        port = listener.sockets[0].getsockname()[1]
+
+        async def exchange(data):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            try:
+                writer.write(data)
+                await writer.drain()
+                return await asyncio.wait_for(reader.read(), 2)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        path = f"/activate/{token}"
+        page = await exchange(f"GET {path} HTTP/1.1\r\n\r\n".encode())
+        self.assertIn(b"200 OK", page)
+        self.assertIn(urls["doh"].encode(), page)
+        self.assertIn(b"Cache-Control: no-store", page)
+        image = await exchange(b"GET /portal/core.webp HTTP/1.1\r\n\r\n")
+        self.assertIn(b"Content-Type: image/webp", image)
+
+        query = dns.message.make_query("cdn.steampowered.com", "A").to_wire()
+        request = (f"POST {path}/test HTTP/1.1\r\nContent-Type: application/dns-message\r\n"
+                   f"Content-Length: {len(query)}\r\n\r\n").encode() + query
+        self.assertIn(b"403 Forbidden", await exchange(request))
+        other = "b" * 16
+        service.state["customers"][other] = {**service.state["customers"][self.key],
+                                             "activation_key": "", "doh_key": ""}
+        service.index["127.0.0.1"] = other
+        self.assertEqual(service.authorize("127.0.0.1", rate=False), other)
+        self.assertIn(b"403 Forbidden", await exchange(request))
+        service.index["127.0.0.1"] = self.key
+        response = await exchange(request)
+        self.assertIn(b"200 OK", response)
+        self.assertEqual(dns.message.from_wire(response.split(b"\r\n\r\n", 1)[1]).answer[0][0].address, "1.1.1.1")
+        await service.customer({"action": "revoke", "id": self.key})
+        self.assertIn(b"403 Forbidden", await exchange(request))
+        self.assertNotIn(urls["doh"].encode(), await exchange(f"GET {path} HTTP/1.1\r\n\r\n".encode()))

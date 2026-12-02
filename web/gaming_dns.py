@@ -696,7 +696,10 @@ class GamingDNS(dns_ops.DNSOperations):
                         raise p.Problem("سقف سه تغییر IP در یک روز تکمیل شده است.")
                     update = {**row, "activation_ip": address, "activation_day": day, "activation_changes": count + 1}
                     self.commit({**self.state, "customers": {**customers, key: update}, "audit": dns_ops.event(self.state, "enroll", key)})
-            return {"address": self.state["settings"]["address"], "secondary": self.state["settings"].get("secondary", ""),
+            doh_key = row.get("doh_key")
+            return {"address": self.state["settings"]["address"],
+                    "doh": f"{self.activation_base()}/dns-query/{doh_key}" if doh_key else "",
+                    "can_register": not self.state.get("replica"), "secondary": self.state["settings"].get("secondary", ""),
                     "registered": self.index.get(address) == key, "expires": row["expires"], "plan": PLANS[row.get("plan", "custom")][0],
                     "days": int((row["expires"] - now + 86399) // 86400)}
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>$title | Paqet DNS</title>
+  <link rel="stylesheet" href="/portal/style.css">
+  <script defer src="/portal/app.js"></script>
+</head>
+<body>
+  <header class="masthead shell">
+    <a class="brand" href="#top" aria-label="Paqet Gaming DNS"><span class="brand-mark" aria-hidden="true">⌁</span><span class="brand-name" dir="ltr">PAQET <b>DNS</b></span></a>
+    <a class="quick-link" href="#guide" $customer_hidden>راهنمای دستگاه <span aria-hidden="true">↙</span></a>
+  </header>
+  <main class="shell" id="top">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-copy">
+        <p class="eyebrow"><span aria-hidden="true"></span> DNS گیمینگ</p>
+        <h1 id="title">$title</h1>
+        <p class="lead">$message</p>
+        <dl class="subscription" $customer_hidden>
+          <div><dt>پلن</dt><dd>$plan</dd></div>
+          <div><dt>زمان باقی‌مانده</dt><dd>$remaining</dd></div>
+          <div><dt>پایان اشتراک</dt><dd><time datetime="$expiry_iso" data-local-expiry>$expiry</time></dd></div>
+        </dl>
+      </div>
+      <div class="visual" aria-hidden="true">
+        <div class="radar"></div>
+        <img src="/portal/core.webp" width="850" height="635" fetchpriority="high" alt="">
+      </div>
+    </section>
+
+    <div class="workflow" $customer_hidden>
+      <section class="panel connect" aria-labelledby="network-title">
+        <div class="panel-head"><span class="symbol" aria-hidden="true">↗</span><h2 id="network-title">ثبت شبکه</h2><span class="network-state $state_class">$state_label</span></div>
+        <p>این صفحه را بدون VPN و از همان اینترنت دستگاه بازی باز کن. بعد از تغییر اینترنت، IP جدیدت را همین‌جا ثبت کن.</p>
+        <div class="ip-block"><span>IP فعلی اتصال</span><bdi>$client</bdi></div>
+        $register
+      </section>
+
+      <section class="panel endpoints" aria-labelledby="dns-title">
+        <div class="panel-head"><span class="symbol" aria-hidden="true">⌘</span><h2 id="dns-title">آدرس‌های DNS</h2></div>
+        <p>در تنظیمات شبکه، DNS دستی را انتخاب کن و آدرس‌های زیر را وارد کن.</p>
+        <div class="endpoint">
+          <div><label for="primary">DNS اصلی</label><input id="primary" dir="ltr" readonly value="$address" spellcheck="false"></div>
+          <button type="button" class="copy" data-copy="primary">کپی <span class="sr-only">DNS اصلی</span></button>
+        </div>
+        <div class="endpoint" $secondary_hidden>
+          <div><label for="secondary">DNS دوم</label><input id="secondary" dir="ltr" readonly value="$secondary" spellcheck="false"></div>
+          <button type="button" class="copy" data-copy="secondary">کپی <span class="sr-only">DNS دوم</span></button>
+        </div>
+        <details class="doh" $doh_hidden>
+          <summary>DNS رمزنگاری‌شده <bdi>DoH</bdi></summary>
+          <p>این آدرس خصوصی را در برنامه یا مرورگری که آدرس سفارشی DoH می‌پذیرد وارد کن. برای مسیر بازی، IP شبکه را هم ثبت کن.</p>
+          <div class="endpoint"><div><label for="private-doh">آدرس اختصاصی DoH</label><input id="private-doh" dir="ltr" readonly value="$doh" spellcheck="false"></div><button type="button" class="copy" data-copy="private-doh">کپی <span class="sr-only">آدرس DoH</span></button></div>
+        </details>
+        <p id="copy-status" class="copy-status" role="status"></p>
+      </section>
+
+      <section class="panel test" aria-labelledby="test-title">
+        <div class="panel-head"><span class="symbol" aria-hidden="true">⌁</span><h2 id="test-title">آزمون اتصال</h2></div>
+        <p>پاسخ DNS از مرورگر روی همین شبکه بررسی می‌شود. بعد از تنظیم DNS روی دستگاه، ورود به بازی یا فروشگاه آن را هم امتحان کن.</p>
+        <button id="check" type="button" class="button secondary">آزمون DNS <span aria-hidden="true">↗</span></button>
+        <div id="result" class="test-result" role="status">آمادهٔ آزمون</div>
+      </section>
+
+      <section class="panel guide" id="guide" aria-labelledby="guide-title">
+        <div class="panel-head"><span class="symbol" aria-hidden="true">≡</span><h2 id="guide-title">راهنمای دستگاه</h2></div>
+        <details open><summary>پلی‌استیشن</summary><p><bdi dir="ltr">Settings → Network → Settings → Set Up Internet Connection</bdi></p><p>روی شبکهٔ متصل، تنظیمات پیشرفته را باز کن. <bdi>DNS Settings</bdi> را روی <bdi>Manual</bdi> بگذار، آدرس‌ها را وارد کن و اتصال را تست کن.</p></details>
+        <details><summary>ایکس‌باکس</summary><p><bdi dir="ltr">Settings → General → Network settings → Advanced settings → DNS settings</bdi></p><p><bdi>Manual</bdi> را انتخاب کن و آدرس‌های DNS را وارد کن.</p></details>
+        <details><summary>ویندوز</summary><p>در <bdi>Settings → Network &amp; internet</bdi> اتصال فعلی را باز کن. کنار <bdi>DNS server assignment</bdi> گزینهٔ <bdi>Edit</bdi> را بزن و DNS دستی <bdi>IPv4</bdi> را تنظیم کن.</p></details>
+        <details><summary>گوشی و مرورگر</summary><p>در آیفون، در تنظیمات همان شبکهٔ Wi-Fi، گزینهٔ <bdi>Configure DNS → Manual</bdi> را بزن. برای اندروید، DNS را روی روتر تنظیم کن یا از برنامه‌ای با پشتیبانی از آدرس سفارشی DoH استفاده کن. در مرورگرهای سازگار، آدرس DoH را در تنظیمات DNS امن وارد کن.</p></details>
+        <details><summary>روتر یا سایر دستگاه‌ها</summary><p>در تنظیمات شبکه یا DHCP، DNS اصلی و در صورت ارائه DNS دوم را وارد کن. پس از ذخیره، دستگاه را دوباره به شبکه وصل کن. اگر دستگاه حتماً DNS دوم می‌خواهد، آدرس دوم را از مدیر سرویس بگیر.</p></details>
+      </section>
+    </div>
+    $recovery
+  </main>
+  <footer class="shell footer"><span dir="ltr">PAQET / GAMING DNS</span><span $customer_hidden>لینک فعال‌سازی را خصوصی نگه دار.</span></footer>
+</body>
+</html>

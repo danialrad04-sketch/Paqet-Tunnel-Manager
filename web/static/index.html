@@ -280,6 +280,7 @@
             <article class="card">
               <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
               <div class="card-body">
+                <p class="muted" id="dns-delivery-help" hidden>برای کپی لینک مشتری، دامنهٔ ثبت IP را در تنظیمات DNS فعال کنید.</p>
                 <ul id="dns-customers" class="admin-list"></ul>
                 <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
               </div>
@@ -332,7 +333,7 @@
           <div class="card-head"><div><h2>تحویل سرویس به مشتری</h2><p class="muted">گام‌های راه‌اندازی روی کنسول، رایانه یا روتر</p></div></div>
           <ol class="card-body dns-guide">
             <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
-            <li>از کارت مشتری، راهنمای اتصال را بردارید. IPv4 سرویس را به‌عنوان DNS دستی در دستگاه یا روتر تنظیم کنید.</li>
+            <li>از کارت مشتری لینک فعال‌سازی را کپی و خصوصی ارسال کنید. آدرس‌های DNS، ثبت IP، آزمون اتصال و راهنمای دستگاه در همان لینک هستند.</li>
             <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. دامنه و پورت بازی‌هایی که مسیر UDP اختصاصی دارند را جداگانه آزمایش کنید.</li>
           </ol>
         </article>
@@ -621,6 +622,12 @@
     </div>
     <div class="modal-foot"><button type="button" class="btn outline" data-close>انصراف</button><button type="submit" class="btn primary">ذخیرهٔ دسترسی</button></div>
   </form>
+</dialog>
+
+<dialog id="dns-link-dialog" data-dialog-icon="globe" aria-labelledby="dns-link-title">
+  <div class="modal-head"><h2 id="dns-link-title">لینک فعال‌سازی مشتری</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+  <div class="modal-body"><label class="field">لینک را کپی و خصوصی برای مشتری ارسال کنید.<input id="dns-link-value" dir="ltr" readonly spellcheck="false" autocomplete="off"></label></div>
+  <div class="modal-foot"><button type="button" class="btn outline" data-close>بستن</button></div>
 </dialog>
 
 <dialog id="relay-dialog" data-dialog-icon="network" aria-labelledby="relay-title">
