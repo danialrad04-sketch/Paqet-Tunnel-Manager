@@ -1248,6 +1248,8 @@ class Panel(BaseHTTPRequestHandler):
                 action = data.get("action")
                 if action == "settings":
                     result = manager.apply_gaming_dns(service, data)
+                elif action == "inspect-dns":
+                    result = service.call("inspect_dns", data.get("host"), data.get("kind", "A"))
                 elif action == "clear-cache":
                     result = service.call("clear_cache")
                 elif action == "check":

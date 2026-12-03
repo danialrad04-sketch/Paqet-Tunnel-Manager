@@ -2501,7 +2501,9 @@ function renderDNSMode() {
     "گیرنده به ورودی‌های جفت‌شده اجازه می‌دهد مقصدهای HTTPS عمومی را طبق قواعد ورودی باز کنند." :
     "برای سایت‌های دستی در حالت Paqet، این گزینه را روی ورودی و تمام گیرنده‌های مورد استفاده فعال کنید.";
   $("#dns-tunnel-fields").hidden = !entry;
-  $("#dns-upstream-field").hidden = entry;
+  const split = entry && dnsSettings.elements.dns_path.value === "split";
+  $("#dns-upstream-field").hidden = entry && !split;
+  $("#dns-tunnel-domains").hidden = !split;
   $("#dns-link-port").hidden = Boolean(tunnel.value);
   port.disabled = !entry || Boolean(tunnel.value);
   port.required = !port.disabled;
@@ -2510,13 +2512,14 @@ function renderDNSMode() {
   backup_link_port.disabled = !entry || !backup_enabled.checked || Boolean(backup_tunnel.value);
   backup_link_port.required = !backup_link_port.disabled;
   $("#dns-mode-hint").textContent = origin ? "گیرنده روی loopback خارج باز می‌شود. از فایل اتصال در پنل ایران استفاده کنید." :
+    split ? "DNS عمومی از بالادست رمزنگاری‌شدهٔ همین ورودی پاسخ می‌گیرد. دامنه‌های منتخب از خارج پاسخ می‌گیرند." :
     entry ? "مشتری به IP ایران وصل می‌شود. پاسخ DNS و HTTPS انتخابی از تونل فعلی عبور می‌کند." :
       "DNS و دروازهٔ HTTPS روی همین میزبان اجرا می‌شوند.";
   $("#dns-export").hidden = !origin || !(dnsReport?.settings.mode === "origin" && dnsReport.settings.enabled);
 }
-for (const name of ["mode", "tunnel", "backup_enabled", "backup_tunnel", "custom_https"]) dnsSettings.elements[name].onchange = renderDNSMode;
+for (const name of ["mode", "dns_path", "tunnel", "backup_enabled", "backup_tunnel", "custom_https"]) dnsSettings.elements[name].onchange = renderDNSMode;
 
-const dnsRouteNames = {primary:"گیرندهٔ اصلی", backup:"گیرندهٔ پشتیبان", cloudflare:"Cloudflare", quad9:"Quad9"};
+const dnsRouteNames = {primary:"گیرندهٔ اصلی", backup:"گیرندهٔ پشتیبان", cloudflare:"Cloudflare", quad9:"Quad9", quad9_alt:"Quad9 · نشانی دوم"};
 function renderDNSPerformance(data) {
   const cache = data.cache;
   const metrics = $("#dns-cache-stats");
@@ -2525,7 +2528,8 @@ function renderDNSPerformance(data) {
     ["ورودی‌های کش", digits.format(cache.entries) + " / " + digits.format(cache.capacity)],
     ["پاسخ از کش", digits.format(cache.hit + cache.negative_hit)], ["پاسخ موقت", digits.format(cache.stale)],
     ["درخواست ادغام‌شده", digits.format(cache.shared)], ["تازه‌سازی پیش‌دستانه", digits.format(cache.prefetch)],
-    ["در حال بررسی", digits.format(cache.pending)],
+    ["در حال بررسی", digits.format(cache.pending)], ["حذف به علت پر شدن کش", digits.format(cache.evicted)],
+    ["درخواست در ظرفیت کامل", digits.format(cache.overload)],
   ]) {
     const row = document.createElement("div");
     const term = document.createElement("dt");
@@ -2540,14 +2544,25 @@ function renderDNSPerformance(data) {
   for (const route of data.routing.routes) {
     const channels = route.port ? [["dns", "DNS"], ["https", "HTTPS"]] : [["dns", "DNS"]];
     if (route.port && data.settings.game_rules?.length) channels.push(["game", "برقراری UDP"]);
-    const detail = channels.map(([kind, label]) => {
+    const card = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = dnsRouteNames[route.name] + (route.tunnel ? " · " + route.tunnel : "");
+    card.append(title);
+    for (const [kind, label] of channels) {
       const state = route[kind];
-      const last = data.routing.last[kind] === route.name ? " · آخرین مسیر" : "";
-      const time = state.median_ms === null ? "—" : state.median_ms + " ms";
-      const backoff = state.cooldown ? " · وقفهٔ موقت" : "";
-      return label + " " + time + " · " + digits.format(state.ok) + " موفق، " + digits.format(state.fail) + " ناموفق" + backoff + last;
-    }).join(" | ");
-    listEntry(routes, dnsRouteNames[route.name] + (route.tunnel ? " · " + route.tunnel : ""), detail);
+      const row = document.createElement("div");
+      const heading = document.createElement("b");
+      const detail = document.createElement("span");
+      heading.textContent = label;
+      if (state.cooldown) heading.append(" · وقفهٔ موقت");
+      else if (data.routing.last[kind] === route.name) heading.append(" · آخرین مسیر");
+      detail.textContent = state.median_ms === null ? "هنوز پاسخ موفقی ثبت نشده" :
+        "میانه " + digits.format(state.median_ms) + " و صدک ۹۵ " + digits.format(state.p95_ms) + " میلی‌ثانیه";
+      detail.append(" · " + digits.format(state.ok) + " موفق، " + digits.format(state.fail) + " ناموفق");
+      row.append(heading, detail);
+      card.append(row);
+    }
+    routes.append(card);
   }
 }
 
@@ -2566,7 +2581,8 @@ function renderDNSCheck(report) {
     return;
   }
   const time = new Date(report.checked_at * 1000).toLocaleTimeString("fa-IR");
-  const upstream = report.upstream ? "پاسخ معتبر DNS · " + report.ms + " ms" : "پاسخ معتبر DNS دریافت نشد.";
+  const upstream = report.dns_tests?.map(test => (test.path === "local" ? "DNS از همین میزبان" : "DNS از گیرندهٔ خارج") +
+    (test.ok ? " · " + test.ms + " ms" : " · پاسخ معتبر دریافت نشد")).join("\n") || (report.upstream ? "پاسخ معتبر DNS · " + report.ms + " ms" : "پاسخ معتبر DNS دریافت نشد.");
   const routes = report.link_tests.map(test => {
     const status = test.ok ? "پاسخ از تونل · " + test.ms + " ms" : "پاسخ نداد";
     const missing = test.missing.length ? " · بسته‌های غیرفعال " + test.missing.join("، ") : "";
@@ -2623,6 +2639,8 @@ function renderGamingDNS(data, updateSettings = false) {
   $("#dns-count").textContent = digits.format(count) + " اشتراک فعال";
   if (updateSettings) {
     for (const key of ["bind", "address", "upstream", "activation_domain", "link_port"]) dnsSettings.elements[key].value = settings[key] ?? "";
+    dnsSettings.elements.dns_path.value = settings.dns_path || "tunnel";
+    dnsSettings.elements.tunnel_domains.value = (settings.tunnel_domains || []).join("\n");
     dnsSettings.elements.secondary.value = settings.secondary || "";
     dnsSettings.elements.custom_https.checked = Boolean(settings.custom_https);
     dnsSettings.elements.watch_sites.value = (settings.watch_sites || []).join("\n");
@@ -2817,6 +2835,23 @@ $("#dns-activation-check").onclick = async () => {
   finally { button.disabled = false; }
 };
 
+$("#dns-lookup").onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button");
+  const selector = "#dns-lookup-result";
+  button.disabled = true;
+  showError(selector, "در حال بررسی پاسخ دامنه…");
+  try {
+    const report = await api("gaming-dns", {action:"inspect-dns", host:form.elements.host.value.trim(), kind:form.elements.kind.value});
+    const route = {rewrite:"هدایت به ورودی", "dns-tunnel":"گیرندهٔ خارج", "dns-direct":"بالادست همین میزبان"}[report.route];
+    const records = report.addresses.join("، ") || (report.rcode === "NOERROR" ? "برای این نوع رکورد آدرسی برنگشت." : "");
+    showError(selector, [report.host + " · " + route, report.rcode === "DEMO" ? "حالت نمایشی" :
+      report.rcode + " · " + digits.format(report.ms) + " میلی‌ثانیه", records].filter(Boolean).join("\n"));
+  } catch (error) { showError(selector, error.message); }
+  finally { button.disabled = false; }
+};
+
 $("#dns-site-form").onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -2853,6 +2888,7 @@ dnsSettings.onsubmit = async event => {
   try {
     const report = await api("gaming-dns", {action:"settings", bind:fields.get("bind").trim(), mode:fields.get("mode"),
       address:fields.get("address").trim(), upstream:fields.get("upstream"),
+      dns_path:fields.get("dns_path"), tunnel_domains:fields.get("tunnel_domains").trim().split(/\s+/).filter(Boolean),
       custom_https:fields.has("custom_https"), watch_sites:fields.get("watch_sites").trim().split(/\s+/).filter(Boolean),
       secondary:fields.get("secondary").trim(), game_rules:fields.get("mode") === "direct" ? [] : fields.get("game_rules").trim().split(/\n/).filter(Boolean).map(line => {
         const [host, port, target, ...extra] = line.trim().split(/\s+/);

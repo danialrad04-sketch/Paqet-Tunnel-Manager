@@ -24,6 +24,7 @@ class Reply:
     stale_until: float
     negative: bool
     hits: int = 0
+    retry_after: float = 0
 
     def message(self, query, now, stale=False):
         result = from_wire(self.wire, query)
@@ -64,7 +65,7 @@ class ResolverCache:
         self.generation += 1
 
     def view(self):
-        return {key: self.metrics[key] for key in ("hit", "negative_hit", "miss", "shared", "prefetch", "stale")} | {
+        return {key: self.metrics[key] for key in ("hit", "negative_hit", "miss", "shared", "prefetch", "stale", "overload", "evicted")} | {
             "entries": len(self.entries), "capacity": self.capacity, "bytes": self.size, "pending": len(self.tasks)}
 
     def remove(self, key):
@@ -97,6 +98,7 @@ class ResolverCache:
         while len(self.entries) > self.capacity or self.size > self.max_bytes:
             _, oldest = self.entries.popitem(last=False)
             self.size -= len(oldest.wire)
+            self.metrics["evicted"] += 1
 
     def refresh(self, key, query, resolve):
         existing = self.inflight.get(key)
@@ -107,7 +109,10 @@ class ResolverCache:
         async def run():
             try:
                 result = await resolve()
-                if result is None:
+                if result is None or result.rcode() in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
+                    previous = self.entries.get(key)
+                    if generation == self.generation and previous:
+                        previous.retry_after = self.clock() + 2
                     return None
                 packet = result.to_wire(max_size=65535)
                 if generation == self.generation:
@@ -133,7 +138,7 @@ class ResolverCache:
         task.add_done_callback(finish)
         return task, True
 
-    async def resolve(self, scope, query, resolve, *, use_cache=True):
+    async def resolve(self, scope, query, resolve, *, use_cache=True, allow_stale=True):
         if not use_cache or query.options:
             return await resolve()
         question = query.question[0]
@@ -145,16 +150,22 @@ class ResolverCache:
             self.metrics["negative_hit" if item.negative else "hit"] += 1
             item.hits += 1
             lifetime = item.expires - item.stored
-            if item.hits >= 3 and lifetime >= 15 and (item.expires - now) <= max(2, lifetime * .10):
+            if now >= item.retry_after and item.hits >= 3 and lifetime >= 15 and (item.expires - now) <= max(2, lifetime * .10):
                 if key not in self.inflight and len(self.tasks) < 128:
                     self.metrics["prefetch"] += 1
                     self.refresh(key, query, resolve)
             return item.message(query, now)
-        if len(self.tasks) >= 128 and key not in self.inflight:
+        overloaded = len(self.tasks) >= 128 and key not in self.inflight
+        if overloaded:
+            self.metrics["overload"] += 1
+        if allow_stale and item and now < item.stale_until and (overloaded or now < item.retry_after):
+            self.metrics["stale"] += 1
+            return item.message(query, now, stale=True)
+        if overloaded:
             return None
         task, created = self.refresh(key, query, resolve)
         self.metrics["miss" if created else "shared"] += 1
-        if item and now < item.stale_until:
+        if allow_stale and item and now < item.stale_until:
             try:
                 packet = await asyncio.wait_for(asyncio.shield(task), STALE_WAIT)
             except asyncio.TimeoutError:

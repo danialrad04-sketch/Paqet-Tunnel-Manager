@@ -1,6 +1,7 @@
 """Exercise subscriber access, DNS wire replies and TLS hostname routing."""
 import asyncio
 import base64
+from contextlib import suppress
 from pathlib import Path
 import re
 import shutil
@@ -515,3 +516,133 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, stream)
         await asyncio.wait_for(cancelled.wait(), 1)
         stream[1].close.assert_not_called()
+
+    async def test_split_dispatch_and_legacy_entry_through_wire_queries(self):
+        service = self.service
+        peer = {"format": "paqet-gaming-dns-v1", "key": "fa" * 32, "port": 24553}
+        settings = {"mode": "entry", "profile": peer, "link_port": 24553, "address": "8.8.4.4",
+                    "services": ["steam"], "tunnel_domains": ["Match.Example.Net"]}
+        calls = []
+
+        async def upstream(query, provider, entry):
+            calls.append(bool(entry))
+            reply = dns.message.make_response(query)
+            reply.answer.append(dns.rrset.from_text(query.question[0].name, 30, "IN", "A",
+                                                    "9.9.9.9" if entry else "1.1.1.1"))
+            return reply
+
+        async def result(name):
+            wire = await service.answer(dns.message.make_query(name, "A").to_wire(), "client")
+            return dns.message.from_wire(wire).answer[0][0].address
+
+        with patch.object(service, "fetch_dns", upstream):
+            await service.save_settings(settings)
+            self.assertEqual(await result("cdn.example.org"), "9.9.9.9")
+            saved = await service.save_settings({**settings, "dns_path": "split", "upstream": "quad9_secure"})
+            self.assertEqual(saved["settings"]["tunnel_domains"], ["match.example.net"])
+            self.assertEqual(await result("cdn.example.org"), "1.1.1.1")
+            self.assertEqual(await result("eu.match.example.net"), "9.9.9.9")
+            self.assertEqual(await result("match.example.net"), "9.9.9.9")
+            self.assertEqual(await result("badmatch.example.net"), "1.1.1.1")
+            self.assertEqual(await result("store.steampowered.com"), "8.8.4.4")
+            self.assertEqual(calls, [True, False, True, True, False])
+        reloaded = gaming.GamingDNS(service.file.parent, self.loop)
+        self.assertEqual(reloaded.state["settings"], service.state["settings"])
+
+    async def test_protected_profile_preserves_provider_during_failure(self):
+        service = self.service
+        calls = []
+
+        async def refused(query, provider):
+            calls.append(provider)
+            if provider == "quad9":
+                raise OSError("down")
+            reply = dns.message.make_response(query)
+            reply.set_rcode(dns.rcode.NXDOMAIN)
+            return reply
+
+        with patch.object(service, "query_tls", refused):
+            query = dns.message.make_query("blocked.example.org", "A")
+            result = await service.resolver(query, "quad9_secure")
+            self.assertEqual(result.rcode(), dns.rcode.NXDOMAIN)
+            self.assertEqual(calls, ["quad9", "quad9_alt"])
+            await service.resolver(query, "quad9_secure")
+            self.assertEqual(calls[-1], "quad9_alt")
+            self.assertEqual(len(calls), 3)
+
+    async def test_domain_diagnostics_uses_selected_path_without_warming_ingress(self):
+        service = self.service
+        service.state["settings"] = {**self.settings, "mode": "entry", "dns_path": "split", "tunnel_domains": ["match.example.org"],
+                                     "key": "fa" * 32, "link_port": 24553}
+        paths = []
+
+        async def upstream(query, _provider, entry):
+            paths.append(bool(entry))
+            response = dns.message.make_response(query)
+            response.set_rcode(dns.rcode.NXDOMAIN)
+            return response
+
+        with patch.object(service, "fetch_dns", upstream):
+            for host, route in (("lobby.match.example.org.", "dns-tunnel"), ("cdn.example.org", "dns-direct")):
+                report = await service.inspect_dns(host, "A")
+                self.assertEqual((report["route"], report["rcode"], report["addresses"]), (route, "NXDOMAIN", []))
+            report = await service.inspect_dns("id.playstation.com", "A")
+            self.assertEqual(report["addresses"], [self.settings["address"]])
+            self.assertEqual((await service.inspect_dns("id.playstation.com", "AAAA"))["addresses"], [])
+        self.assertEqual(paths, [True, False])
+        self.assertEqual(service.cache.view()["miss"], 0)
+
+    @unittest.skipUnless(shutil.which("openssl"), "test certificate requires openssl")
+    async def test_doh_reuses_authenticated_tls_and_reconnects_on_idle_close(self):
+        service = self.service
+        cert, key = generate_certificate(service.file.parent, "resolver", "localhost")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        service.ssl.load_verify_locations(cert)
+        connections = []
+        closed = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def handle(reader, writer):
+            connections.append(writer)
+            try:
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        return
+                    headers = await reader.readuntil(b"\r\n\r\n")
+                    length = int(re.search(rb"Content-Length: (\d+)", headers, re.I)[1])
+                    query = dns.message.from_wire(await reader.readexactly(length))
+                    response = dns.message.make_response(query).to_wire()
+                    writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: "
+                                 + str(len(response)).encode() + b"\r\n\r\n" + response)
+                    await writer.drain()
+                    if query.id == 2:
+                        return
+            finally:
+                writer.close()
+                closed.set()
+                # A POST may cross the deliberately early TLS close_notify.
+                with suppress(ssl.SSLError, ConnectionError):
+                    await writer.wait_closed()
+                if writer is connections[-1] and len(connections) == 2:
+                    stopped.set()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl=context)
+        self.addCleanup(server.close)
+        port = server.sockets[0].getsockname()[1]
+        def client(_address, _name, tls):
+            return gaming.http.client.HTTPSConnection("localhost", port, context=tls, timeout=1.6)
+
+        with patch.object(gaming, "ResolverHTTPS", client):
+            for number in range(1, 4):
+                query = dns.message.make_query("example.org", "A")
+                query.id = number
+                response = await asyncio.to_thread(service.query_https, query, "quad9")
+                self.assertTrue(query.is_response(response))
+                if number == 2:
+                    await asyncio.wait_for(closed.wait(), 2)
+            self.assertEqual(len(connections), 2)
+            _, idle = service.https_idle["quad9"].get_nowait()
+            idle.close()
+            await asyncio.wait_for(stopped.wait(), 2)

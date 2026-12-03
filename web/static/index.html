@@ -7,8 +7,8 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=gaming-stability">
-<script src="/app.js?v=gaming-stability" defer></script>
+<link rel="stylesheet" href="/styles.css?v=dns-split-routing">
+<script src="/app.js?v=dns-split-routing" defer></script>
 </head>
 <body>
 
@@ -403,15 +403,24 @@
             <div class="card-body"><p id="dns-check-result" class="route-result" role="status" hidden></p><p id="dns-check-empty" class="muted">هنوز آزمایشی اجرا نشده است.</p></div>
           </article>
         <article class="card">
-          <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">آمار کش، مسیر آخر و میانهٔ زمان پاسخ</p></div><div class="inventory-actions">
+          <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">زمان پاسخ مسیرها بر اساس ۳۲ نمونهٔ موفق اخیر هر مسیر</p></div><div class="inventory-actions">
             <button type="button" class="btn outline sm" id="dns-performance-refresh">تازه‌سازی</button>
             <button type="button" class="btn ghost sm" id="dns-cache-clear">پاک کردن کش</button>
           </div></div>
           <div class="card-body dns-performance">
             <dl class="dns-cache-stats" id="dns-cache-stats"></dl>
-            <ul class="admin-list" id="dns-route-stats"></ul>
+            <ul class="dns-route-list" id="dns-route-stats"></ul>
           </div>
         </article>
+          <article class="card dns-client-only">
+            <div class="card-head"><div><h2>مسیر پاسخ یک دامنه</h2><p class="muted">مسیر، نتیجه و IP را با قواعد فعلی ورودی بررسی کنید. آزمون از کش ورودی عبور می‌کند.</p></div></div>
+            <form id="dns-lookup" class="card-body form-grid">
+              <label class="field">دامنهٔ بازی یا سایت<input name="host" required maxlength="253" dir="ltr" placeholder="store.steampowered.com"></label>
+              <label class="field">نوع رکورد<select name="kind"><option value="A">IPv4 · A</option><option value="AAAA">IPv6 · AAAA</option></select></label>
+              <button type="submit" class="btn outline">بررسی پاسخ DNS</button>
+              <p class="route-result wide" id="dns-lookup-result" role="status" hidden></p>
+            </form>
+          </article>
             <article class="card dns-client-only">
               <div class="card-head"><div><h2>آزمون باز شدن HTTPS</h2><p class="muted">گواهی مقصد و پاسخ وب را از مسیر فعال سرویس بررسی کنید.</p></div></div>
               <form id="dns-site-form" class="card-body form-grid">
@@ -465,6 +474,11 @@
                 <label class="field dns-client-only">IPv4 عمومی سرویس<input name="address" dir="ltr" placeholder="IPv4 مشتریان"><small class="muted">نشانی قابل دسترسی از دستگاه مشتری.</small></label>
                 <label class="field wide" id="dns-origin-port" hidden>پورت خصوصی گیرنده<input name="origin_port" type="number" min="1024" max="65535" value="24553" dir="ltr"></label>
                 <div id="dns-tunnel-fields" class="form-grid wide" hidden>
+                  <label class="field wide">مسیر پاسخ DNS<select name="dns_path"><option value="tunnel">همهٔ پرس‌وجوها از خارج</option><option value="split">تفکیکی · روزمره از ایران، دامنه‌های منتخب از خارج</option></select></label>
+                  <label class="field wide" id="dns-tunnel-domains" hidden>دامنه‌هایی که باید از خارج پاسخ بگیرند
+                    <textarea name="tunnel_domains" dir="ltr" rows="3" placeholder="match.example.org"></textarea>
+                    <small class="muted">هر سطر یک دامنه، همراه با زیردامنه‌های آن. پاسخ واقعی DNS مقصد برمی‌گردد. قواعد دروازهٔ HTTPS و UDP بازی جداگانه اعمال می‌شوند.</small>
+                  </label>
                   <label class="field wide">فایل اتصال DNS سرور خارج<input type="file" id="dns-peer-file" accept=".json,application/json"><small id="dns-peer-status" class="muted" role="status">فایل را از گیرندهٔ خارج بگیرید.</small></label>
                   <label class="field wide">تونل فعال Paqet<select name="tunnel"><option value="">فوروارد دستی موجود</option></select></label>
                   <label class="field wide" id="dns-link-port">پورت محلی فوروارد دستی<input name="link_port" type="number" min="1024" max="65535" dir="ltr" placeholder="24553"></label>
@@ -480,7 +494,7 @@
                     </div>
                   </details>
                 </div>
-                <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · DoH / DoT</option></select></label>
+                <label class="field wide" id="dns-upstream-field">بالادست رمزنگاری‌شده<select name="upstream"><option value="cloudflare">Cloudflare · DoH / DoT</option><option value="quad9">Quad9 · پشتیبان Cloudflare</option><option value="quad9_secure">Quad9 محافظت‌شده · دو نشانی با مسدودسازی دامنه‌های مخرب</option></select></label>
               </fieldset>
               <details class="advanced wide dns-setup-group"><summary>بسته‌های بازی و مسیرهای سفارشی<span class="summary-chevron" data-icon="chevron-down"></span></summary>
                 <div class="form-grid">

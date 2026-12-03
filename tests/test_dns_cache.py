@@ -102,3 +102,23 @@ class ResolverCacheTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(self.cache.view()["entries"], 0)
         self.assertEqual(self.cache.view()["pending"], 0)
+
+    async def test_stale_throttles_refresh_and_protected_mode_expires(self):
+        query = dns.message.make_query("example.org", "A")
+        calls = 0
+
+        async def upstream():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return self.reply(query, ttl=3)
+            return None
+
+        await self.cache.resolve("provider", query, upstream)
+        self.now += 4
+        for _ in range(10):
+            answer = await self.cache.resolve("provider", query, upstream)
+            self.assertFalse(answer.flags & dns.flags.AD)
+        self.assertEqual(calls, 2)
+        self.assertEqual(self.cache.view()["stale"], 10)
+        self.assertIsNone(await self.cache.resolve("provider", query, upstream, allow_stale=False))

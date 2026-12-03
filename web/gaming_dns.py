@@ -3,10 +3,12 @@ import asyncio
 from collections import Counter, deque
 from concurrent.futures import TimeoutError as FutureTimeout
 import errno
+from functools import lru_cache
 import http.client
 import ipaddress
 import json
 import logging
+import queue
 import re
 import secrets
 import socket
@@ -45,9 +47,20 @@ PLANS = {"trial": ("آزمایشی", 7), "monthly": ("ماهانه", 30), "quart
 UPSTREAMS = {
     "cloudflare": ("1.1.1.1", "cloudflare-dns.com"),
     "quad9": ("9.9.9.9", "dns.quad9.net"),
+    "quad9_alt": ("149.112.112.112", "dns.quad9.net"),
+}
+RESOLVER_PROFILES = {
+    "cloudflare": ("cloudflare", "quad9"),
+    "quad9": ("quad9", "cloudflare"),
+    "quad9_secure": ("quad9", "quad9_alt"),
 }
 HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 REDIRECT_TYPES = {dns.rdatatype.A, dns.rdatatype.AAAA, dns.rdatatype.SVCB, dns.rdatatype.HTTPS}
+
+
+def percentile(samples, percent):
+    ordered = sorted(samples)
+    return ordered[(percent * len(ordered) - 1) // 100] if ordered else None
 
 
 def ipv4(value, *, public=False):
@@ -57,9 +70,26 @@ def ipv4(value, *, public=False):
     return str(address)
 
 
+@lru_cache(maxsize=32)
+def service_domains(packages):
+    exact, suffix = set(), set()
+    for package in packages:
+        rules = exact if package in EXACT_SERVICES else suffix
+        rules.update(SERVICES[package][1])
+    return exact, suffix
+
+
 def approved_host(host, services):
-    return bool(HOSTNAME.fullmatch(host)) and any(host == domain or key not in EXACT_SERVICES and host.endswith("." + domain)
-               for key in services for domain in SERVICES[key][1])
+    if not services or not HOSTNAME.fullmatch(host):
+        return False
+    exact, suffix = service_domains(tuple(services))
+    if host in exact:
+        return True
+    while host:
+        if host in suffix:
+            return True
+        host = host.partition(".")[2]
+    return False
 
 
 def client_hello_name(hello):
@@ -233,6 +263,8 @@ class GamingDNS(dns_ops.DNSOperations):
         self.cache = ResolverCache(loop.time)
         self.game_stats = Counter()
         self.sync_time, self.sync_error, self.replica_task = 0, "", None
+        self.https_idle = {key: queue.LifoQueue(maxsize=4) for key in UPSTREAMS}
+        self.dns_preference = {}
         self.route_health = {}
         self.last_route = {}
         self.local_addresses = set()
@@ -323,7 +355,7 @@ class GamingDNS(dns_ops.DNSOperations):
             raise p.Problem("نوع راه‌اندازی معتبر نیست.")
         upstream = data.get("upstream", "cloudflare")
         services = data.get("services", [])
-        if (not isinstance(upstream, str) or upstream not in UPSTREAMS or not isinstance(services, list)
+        if (not isinstance(upstream, str) or upstream not in RESOLVER_PROFILES or not isinstance(services, list)
                 or len(services) > len(SERVICES) or any(not isinstance(key, str) or key not in SERVICES for key in services)):
             raise p.Problem("بالادست یا بستهٔ سرویس معتبر نیست.")
         bind, address = ("", "") if mode == "origin" else (data.get("bind", ""), data.get("address", ""))
@@ -338,6 +370,13 @@ class GamingDNS(dns_ops.DNSOperations):
             raise p.Problem("آدرس IPv4 رابط و IPv4 عمومی سرویس را وارد کنید.") from error
         choice = {"enabled": enabled, "bind": bind, "address": address, "upstream": upstream, "mode": mode,
                   "services": sorted(set(services)), "log_sites": mode != "origin" and data.get("log_sites") is True}
+        if mode == "entry":
+            previous = self.state["settings"]
+            path = data.get("dns_path", previous.get("dns_path", "tunnel"))
+            domains = data.get("tunnel_domains", previous.get("tunnel_domains", []))
+            if path not in ("tunnel", "split") or not isinstance(domains, list) or len(domains) > 128:
+                raise p.Problem("مسیر DNS یا فهرست دامنه‌های خارج معتبر نیست. تا ۱۲۸ دامنه وارد کنید.")
+            choice.update(dns_path=path, tunnel_domains=sorted({self.activation_domain(host) for host in domains}))
         choice["custom_https"] = data.get("custom_https", self.state["settings"].get("custom_https")) is True
         watched = data.get("watch_sites", self.state["settings"].get("watch_sites", [])) if mode == "entry" else []
         if not isinstance(watched, list) or len(watched) > 24:
@@ -432,6 +471,7 @@ class GamingDNS(dns_ops.DNSOperations):
                 self.site_checks.clear()
                 self.last_check = None
                 self.cache.clear()
+                self.dns_preference.clear()
                 self.route_health.clear()
                 self.last_route.clear()
                 for writer in (*self.clients, *self.origin_clients):
@@ -583,11 +623,10 @@ class GamingDNS(dns_ops.DNSOperations):
         self.response_times.append(round((self.loop.time() - started) * 1000, 1))
 
     def response_status(self):
-        samples = sorted(self.response_times)
         return {"total": sum(self.response_codes.values()),
                 "errors": sum(count for code, count in self.response_codes.items()
                               if code not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN)),
-                "p95_ms": samples[(95 * len(samples) + 99) // 100 - 1] if samples else None}
+                "p95_ms": percentile(self.response_times, 95)}
 
     async def view(self):
         now = time.time()
@@ -651,7 +690,7 @@ class GamingDNS(dns_ops.DNSOperations):
         if self.demo:
             return {**report, "ipv4": [expected] if expected else [], "dns_ok": True, "certificate": "ready",
                     "listener": "ready" if self.activation_base() else "inactive"}
-        entry = settings if settings.get("mode") == "entry" else None
+        entry = self.dns_entry(domain, settings)
 
         async def records(kind):
             query = dns.message.make_query(domain, kind)
@@ -816,7 +855,9 @@ class GamingDNS(dns_ops.DNSOperations):
         if settings.get("mode") == "entry":
             routes = [(name, entry["link_port"], entry.get("tunnel", "")) for name, entry in self.entry_routes(settings)]
         else:
-            routes = [(provider, None, "") for provider in UPSTREAMS]
+            routes = []
+        if settings.get("mode") != "entry" or settings.get("dns_path") == "split":
+            routes.extend((provider, None, "") for provider in RESOLVER_PROFILES[settings["upstream"]])
         items = []
         for name, port, tunnel in routes:
             protocols = {}
@@ -825,33 +866,41 @@ class GamingDNS(dns_ops.DNSOperations):
                 values = info.get("samples", ())
                 protocols[protocol] = {"ok": info.get("ok", 0), "fail": info.get("fail", 0),
                                        "median_ms": round(median(values)) if values else None,
+                                       "p95_ms": percentile(values, 95),
                                        "cooldown": info.get("retry", 0) > self.loop.time()}
             items.append({"name": name, "port": port, "tunnel": tunnel, **protocols})
         return {"routes": items, "last": self.last_route.copy()}
 
     async def resolver(self, query, primary, *, use_cache=True, entry=None):
         scope = tuple((route["link_port"], route["key"]) for _, route in self.entry_routes(entry)) if entry else primary
-        return await self.cache.resolve(scope, query, lambda: self.fetch_dns(query, primary, entry), use_cache=use_cache)
+        return await self.cache.resolve(scope, query, lambda: self.fetch_dns(query, primary, entry),
+                                        use_cache=use_cache, allow_stale=primary != "quad9_secure")
 
     async def fetch_dns(self, query, primary, entry):
         if entry:
             return await self.fetch_entry_dns(query, entry)
 
-        secondary = next(key for key in UPSTREAMS if key != primary)
-        preferred = self.route_health.get(("dns", primary), {})
-        order = (secondary, primary) if self.loop.time() < preferred.get("retry", 0) else (primary, secondary)
-        for provider in order:
+        providers = RESOLVER_PROFILES[primary]
+        order = sorted(providers, key=lambda name: self.route_health.get(("dns", name), {}).get("retry", 0) > self.loop.time())
+
+        async def lookup(provider, _route=None):
             started = self.loop.time()
             try:
                 reply = await asyncio.wait_for(self.query_tls(query, provider), 2.5)
             except (*dns_link.ERRORS, dns.exception.DNSException):
                 self.record_route("dns", provider, started, False, cooldown=True)
-                continue
+                return None
             if reply.rcode() in (dns.rcode.SERVFAIL, dns.rcode.REFUSED):
                 self.record_route("dns", provider, started, False)
-                continue
+                return None
             self.record_route("dns", provider, started, True)
             return reply
+        if primary == "quad9_secure":
+            return await self.hedged_dns([(name, None) for name in order], lookup)
+        for provider in order:
+            reply = await lookup(provider)
+            if reply is not None:
+                return reply
         return None
 
     async def fetch_entry_dns(self, query, entry):
@@ -875,12 +924,26 @@ class GamingDNS(dns_ops.DNSOperations):
                 self.record_route("dns", name, started, False, cooldown=True)
             return None
 
+        return await self.hedged_dns(routes, lookup)
+
+    async def hedged_dns(self, routes, lookup):
         if len(routes) == 1:
             return await lookup(*routes[0])
+        now = self.loop.time()
+        group = tuple(sorted(name for name, _ in routes))
+        preferred, until = self.dns_preference.get(group, (None, 0))
+        alternate = routes[1][0]
+        if alternate == preferred and until > now and self.route_health.get(("dns", alternate), {}).get("retry", 0) <= now:
+            routes = routes[::-1]
+        name = routes[0][0]
+        samples = self.route_health.get(("dns", name), {}).get("samples", ())
+        delay = .25
+        if len(samples) >= 5:
+            delay = min(.45, max(.12, percentile(samples, 90) * 1.25 / 1000))
         primary = asyncio.create_task(lookup(*routes[0]))
         tasks = [primary]
         try:
-            done, _ = await asyncio.wait(tasks, timeout=.25)
+            done, _ = await asyncio.wait(tasks, timeout=delay)
             if done and (reply := primary.result()) is not None:
                 return reply
             backup = asyncio.create_task(lookup(*routes[1]))
@@ -894,6 +957,10 @@ class GamingDNS(dns_ops.DNSOperations):
                     if reply is None:
                         continue
                     if task is primary or reply.rcode() == dns.rcode.NOERROR:
+                        winner = name if task is primary else routes[1][0]
+                        self.last_route["dns"] = winner
+                        if task is backup:
+                            self.dns_preference[group] = winner, self.loop.time() + 20
                         return reply
                     # An alternate NXDOMAIN should not override an in-flight preferred answer.
                     negative = reply
@@ -937,8 +1004,25 @@ class GamingDNS(dns_ops.DNSOperations):
             writer.close()
 
     def query_https(self, query, upstream):
+        pool = self.https_idle[upstream]
+        while True:
+            try:
+                saved, client = pool.get_nowait()
+            except queue.Empty:
+                break
+            if time.monotonic() - saved >= 20:
+                client.close()
+                continue
+            try:
+                return self.exchange_https(query, client, pool)
+            except ConnectionError:
+                # The peer can close an idle HTTP/1.1 connection before our next POST.
+                break
         address, name = UPSTREAMS[upstream]
-        client = ResolverHTTPS(address, name, self.ssl)
+        return self.exchange_https(query, ResolverHTTPS(address, name, self.ssl), pool)
+
+    @staticmethod
+    def exchange_https(query, client, pool):
         try:
             client.request("POST", "/dns-query", body=query.to_wire(), headers={
                 "Accept": "application/dns-message", "Content-Type": "application/dns-message"})
@@ -951,9 +1035,55 @@ class GamingDNS(dns_ops.DNSOperations):
             reply = dns.message.from_wire(packet)
             if not query.is_response(reply):
                 raise ValueError("unexpected DNS message")
+            if client.sock is not None and not response.will_close:
+                try:
+                    pool.put_nowait((time.monotonic(), client))
+                    client = None
+                except queue.Full:
+                    pass
             return reply
         finally:
-            client.close()
+            if client is not None:
+                client.close()
+
+    def dns_entry(self, host, settings):
+        if settings.get("mode") != "entry":
+            return None
+        if settings.get("dns_path") != "split" or self.allow(host, settings):
+            return settings
+        if any(host == domain or host.endswith("." + domain) for domain in settings.get("tunnel_domains", ())):
+            return settings
+        return None
+
+    def dns_path(self, name, rdtype, settings):
+        if rdtype in REDIRECT_TYPES and (self.allow(name, settings) or
+                any(rule["host"] == name for rule in settings.get("game_rules", []))):
+            return "rewrite"
+        return "dns-tunnel" if self.dns_entry(name, settings) else "dns-direct"
+
+    async def lookup_path(self, query, route, settings, *, use_cache=True):
+        if route == "rewrite":
+            return redirected(query, settings["address"])
+        return await self.resolver(query, settings["upstream"], use_cache=use_cache,
+                                   entry=settings if route == "dns-tunnel" else None)
+
+    async def inspect_dns(self, host, kind):
+        if kind not in ("A", "AAAA"):
+            raise p.Problem("نوع رکورد را انتخاب کنید.")
+        host = self.activation_domain(host.strip().removesuffix(".") if isinstance(host, str) else host)
+        settings = self.state["settings"]
+        if not settings["enabled"] or settings.get("mode") == "origin":
+            raise p.Problem("آزمون دامنه را روی ورودی فعال اجرا کنید.")
+        query = dns.message.make_query(host, kind)
+        route = self.dns_path(host, query.question[0].rdtype, settings)
+        start = self.loop.time()
+        if self.demo and route != "rewrite":
+            return {"host": host, "route": route, "rcode": "DEMO", "ms": None, "addresses": []}
+        reply = await self.lookup_path(query, route, settings, use_cache=False)
+        addresses = [item.address for group in reply.answer if group.rdtype == query.question[0].rdtype
+                     for item in group] if reply is not None else []
+        return {"host": host, "route": route, "rcode": dns.rcode.to_text(reply.rcode()) if reply is not None else "SERVFAIL",
+                "ms": round((self.loop.time() - start) * 1000), "addresses": addresses}
 
     async def answer(self, data, profile, *, udp=False):
         start = self.loop.time()
@@ -964,13 +1094,8 @@ class GamingDNS(dns_ops.DNSOperations):
             settings = self.state["settings"]
             if record_type == dns.rdatatype.A:
                 self.watch_site(name, settings)
-            if record_type in REDIRECT_TYPES and (self.allow(name, settings) or any(r["host"] == name for r in settings.get("game_rules", []))):
-                reply = redirected(query, settings["address"])
-                route = "rewrite"
-            else:
-                route = "dns-tunnel" if settings.get("mode") == "entry" else "dns-direct"
-                reply = await self.resolver(query, settings["upstream"],
-                                            entry=settings if settings.get("mode") == "entry" else None)
+            route = self.dns_path(name, record_type, settings)
+            reply = await self.lookup_path(query, route, settings)
             if reply is None:
                 reply = dns.message.make_response(query)
                 reply.set_rcode(dns.rcode.SERVFAIL)
@@ -1344,15 +1469,15 @@ class GamingDNS(dns_ops.DNSOperations):
 
     async def check(self, upstream=None):
         settings = self.state["settings"]
-        primary = upstream if isinstance(upstream, str) and upstream in UPSTREAMS else settings["upstream"]
+        primary = upstream if isinstance(upstream, str) and upstream in RESOLVER_PROFILES else settings["upstream"]
         entry = settings if settings.get("mode") == "entry" else None
 
-        async def resolution():
+        async def resolution(route):
             start = self.loop.time()
             ok = self.demo
             if not ok:
                 reply = await self.resolver(dns.message.make_query("example.org", "A"), primary,
-                                            use_cache=False, entry=entry)
+                                            use_cache=False, entry=route)
                 if reply and reply.rcode() == dns.rcode.NOERROR:
                     try:
                         ok = reply.resolve_chaining().answer is not None
@@ -1368,15 +1493,21 @@ class GamingDNS(dns_ops.DNSOperations):
                     if services is not None else None, "missing": [SERVICES[key][0] for key in missing]}
 
         peers = self.entry_routes(entry) if entry else []
-        addresses, (dns_ok, dns_ms), *tests = await asyncio.gather(
-            asyncio.to_thread(self.host_addresses), resolution(), *(link(name, peer) for name, peer in peers))
+        split = entry is not None and settings.get("dns_path") == "split"
+        paths = [("local", None), ("tunnel", entry)] if split else [("tunnel" if entry else "local", entry)]
+        addresses, resolutions, *tests = await asyncio.gather(
+            asyncio.to_thread(self.host_addresses), asyncio.gather(*(resolution(route) for _, route in paths)),
+            *(link(name, peer) for name, peer in peers))
+        dns_ok = all(ok for ok, _ in resolutions)
+        dns_ms = max(ms for _, ms in resolutions)
+        path_checks = [dict(path=name, ok=ok, ms=ms) for (name, _), (ok, ms) in zip(paths, resolutions)]
         first = next((item for item in tests if item["ok"]), None)
         link_ok = bool(first) if entry else None
         listeners = self.listener_status(settings)
         report = {"addresses": addresses, "upstream": dns_ok, "ms": dns_ms, "link": link_ok, "checked_at": time.time(),
                   "listeners": listeners,
                 "online": bool(self.listeners) and all(listener["ready"] for listener in listeners), "error": self.last_error,
-                "link_ms": first["ms"] if first else None, "link_tests": tests,
+                "link_ms": first["ms"] if first else None, "link_tests": tests, "dns_tests": path_checks,
                 "missing": first["missing"] if first else []}
         if settings is self.state["settings"]:
             self.last_check = report
