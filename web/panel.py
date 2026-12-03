@@ -1248,6 +1248,18 @@ class Panel(BaseHTTPRequestHandler):
                 action = data.get("action")
                 if action == "settings":
                     result = manager.apply_gaming_dns(service, data)
+                elif action == "support-report":
+                    result = service.call("support_report")
+                    result["tunnels"] = manager.inventory()
+                    for row in result["tunnels"]:
+                        try:
+                            lines = manager.logs(row["name"]).lower().splitlines()
+                            patterns = ("message too large", "timeout", "connection refused", "permission denied",
+                                        "no route to host", "connection reset", "failed", "error")
+                            row["recent_journal"] = {"lines_examined": len(lines), "matches": {
+                                term: sum(term in line for line in lines) for term in patterns}}
+                        except (OSError, Problem, subprocess.SubprocessError) as error:
+                            row["recent_journal"] = {"unavailable": type(error).__name__}
                 elif action == "inspect-dns":
                     result = service.call("inspect_dns", data.get("host"), data.get("kind", "A"))
                 elif action == "clear-cache":

@@ -2904,6 +2904,18 @@ dnsSettings.onsubmit = async event => {
   finally { button.disabled = false; }
 };
 
+$("#dns-support").onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  showError("#dns-support-status", "در حال آزمون گیرنده‌ها و بررسی لاگ تونل‌ها…");
+  try {
+    const report = await api("gaming-dns", {action:"support-report"});
+    downloadJson("paqet-support-" + (report.settings.mode || "direct") + "-" + Date.now() + ".json", report);
+    showError("#dns-support-status", "گزارش آماده شد. فایل شامل نشانی‌های شبکه و نام تونل‌هاست.");
+  } catch (error) { showError("#dns-support-status", error.message); }
+  finally { button.disabled = false; }
+};
+
 $("#dns-check").onclick = async () => {
   const button = $("#dns-check");
   button.disabled = true;

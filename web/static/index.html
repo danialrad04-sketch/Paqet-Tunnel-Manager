@@ -8,7 +8,7 @@
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css?v=dns-split-routing">
-<script src="/app.js?v=dns-split-routing" defer></script>
+<script src="/app.js?v=dns-support" defer></script>
 </head>
 <body>
 
@@ -400,7 +400,7 @@
         <section class="dns-view" id="dns-view-diagnostics" data-dns-view="diagnostics" hidden>
           <article class="card">
             <div class="card-head"><div><h2>آزمون میزبان و بالادست</h2><p class="muted">پاسخ DNS و اتصال گیرنده‌های Paqet را از خود سرور بررسی کنید.</p></div><button type="button" class="btn outline" id="dns-check"><span data-icon="radar"></span>اجرای آزمون</button></div>
-            <div class="card-body"><p id="dns-check-result" class="route-result" role="status" hidden></p><p id="dns-check-empty" class="muted">هنوز آزمایشی اجرا نشده است.</p></div>
+            <div class="card-body"><button type="button" class="btn outline" id="dns-support">دانلود گزارش عیب‌یابی</button><p id="dns-support-status" role="status" hidden></p><p id="dns-check-result" class="route-result" role="status" hidden></p><p id="dns-check-empty" class="muted">هنوز آزمایشی اجرا نشده است.</p></div>
           </article>
         <article class="card">
           <div class="card-head"><div><h2>کارایی DNS و مسیر خروجی</h2><p class="muted">زمان پاسخ مسیرها بر اساس ۳۲ نمونهٔ موفق اخیر هر مسیر</p></div><div class="inventory-actions">

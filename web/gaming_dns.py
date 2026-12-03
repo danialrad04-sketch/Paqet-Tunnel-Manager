@@ -1467,6 +1467,44 @@ class GamingDNS(dns_ops.DNSOperations):
         bind = public if public in addresses else addresses[0] if len(addresses) == 1 else ""
         return {"addresses": addresses, "bind": bind, "public": public}
 
+    async def support_report(self):
+        settings = self.state["settings"]
+
+        async def probe(name, peer):
+            result = {"receiver": name, "link_port": peer["link_port"], "tunnel": peer.get("tunnel", "")}
+            if self.demo:
+                return dict(result, status="demo")
+            query = dns.message.make_query("example.org", "A")
+            start = self.loop.time()
+            try:
+                packet = await asyncio.wait_for(dns_link.request(peer["link_port"], peer["key"],
+                                                dns_link.LOOKUP, query.to_wire()), 7)
+                if not packet:
+                    status = "receiver_returned_no_dns_answer"
+                else:
+                    reply = dns.message.from_wire(packet)
+                    status = "unexpected_reply"
+                    if query.is_response(reply):
+                        result["rcode"] = dns.rcode.to_text(reply.rcode())
+                        status = "ok" if reply.resolve_chaining().answer else "no_address"
+            except ConnectionRefusedError:
+                status = "local_forward_refused"
+            except asyncio.TimeoutError:
+                status = "timeout"
+            except ValueError:
+                status = "peer_or_authentication_error"
+            except (OSError, asyncio.IncompleteReadError, dns.exception.DNSException) as error:
+                status = type(error).__name__
+            return dict(result, status=status, ms=round((self.loop.time() - start) * 1000))
+
+        peers = self.entry_routes(settings) if settings.get("mode") == "entry" else []
+        check, probes = await asyncio.gather(self.check(), asyncio.gather(*(probe(n, r) for n, r in peers)))
+        view = await self.view()
+        return {"format": "paqet-support-v1", "demo": self.demo, "settings": view["settings"],
+                "check": check, "receiver_dns": probes, "health": view["health"], "cache": view["cache"],
+                "routing": view["routing"], "udp": view["ops"]["udp"], "domain_policy": view["ops"]["policy"],
+                "subscriptions": len(view["customers"])}
+
     async def check(self, upstream=None):
         settings = self.state["settings"]
         primary = upstream if isinstance(upstream, str) and upstream in RESOLVER_PROFILES else settings["upstream"]
