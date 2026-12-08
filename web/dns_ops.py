@@ -9,11 +9,10 @@ import re
 import secrets
 import time
 
+import panel_common as p
 from cryptography.fernet import Fernet, InvalidToken
-
 from dns_activation import PORT
-from dns_catalog import SERVICES
-import panel as p
+from dns_catalog import SERVICES, approved_host
 
 
 def cipher(password, salt):
@@ -76,7 +75,6 @@ class DNSOperations:
         return None
 
     def allow(self, host, settings):
-        from gaming_dns import approved_host
         if rule := self.matching_policy(host, settings):
             return rule[1] == "route"
         return approved_host(host, settings["services"])

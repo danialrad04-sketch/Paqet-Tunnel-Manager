@@ -38,7 +38,7 @@ https://t.me/BehzadEa12
 اسکریپت را روی **هر دو سرور** و با دسترسی **root** اجرا کنید:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 
@@ -58,7 +58,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Mana
 اسکریپت را اجرا کنید:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 #### مراحل پیکربندی
@@ -83,7 +83,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Mana
 اسکریپت را اجرا کنید:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 #### مراحل پیکربندی
 
@@ -125,7 +125,7 @@ https://github.com/behzadea12/Paqet-Tunnel-Manager/releases/download/PaqetOptimi
 ```
 1- وارد اسکریپت بشید
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 
 ```
 2- گزینه 0 رو وارد کنید (Install Paqet Binary / Manager)
@@ -169,7 +169,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Mana
 اسکریپت را اجرا کنید:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 سپس **گزینه 7** را انتخاب کرده و یکی از موارد زیر را انتخاب کنید:
@@ -229,7 +229,7 @@ mkdir -p /root/paqet
 اسکریپت به‌صورت خودکار فایل موجود در `/root/paqet/` را شناسایی کرده، استخراج می‌کند و نصب را کامل می‌کند:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 ---

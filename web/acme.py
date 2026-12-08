@@ -7,7 +7,7 @@ from pathlib import Path
 
 from cryptography import x509
 
-import panel as p
+import panel_common as p
 
 ROOT = Path("/etc/letsencrypt")
 CERTBOT = "/usr/bin/certbot"

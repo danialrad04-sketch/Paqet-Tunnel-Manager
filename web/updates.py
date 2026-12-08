@@ -9,7 +9,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-import panel as p
+import panel_common as p
 
 REPOSITORY = "danialrad04-sketch/Paqet-Tunnel-Manager"
 FEED = f"https://api.github.com/repos/{REPOSITORY}/commits?sha=main&per_page=16"

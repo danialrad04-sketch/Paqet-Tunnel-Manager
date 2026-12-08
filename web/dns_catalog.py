@@ -1,5 +1,10 @@
 """DNS routing presets for HTTPS endpoints. Keys are stable across peer files."""
 
+import re
+from functools import lru_cache
+
+HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
 
 GROUPS = {
     "platforms": ("کنسول، لانچر و فروشگاه", {
@@ -339,3 +344,25 @@ def catalog():
              "exact": key in EXACT_SERVICES, "support": SUPPORT.get(key),
              "aliases": BUNDLE_ALIASES.get(key, [])}
             for group, (_, packages) in GROUPS.items() for key, (label, domains) in packages.items()]
+
+
+@lru_cache(maxsize=32)
+def service_domains(packages):
+    exact, suffix = set(), set()
+    for package in packages:
+        rules = exact if package in EXACT_SERVICES else suffix
+        rules.update(SERVICES[package][1])
+    return exact, suffix
+
+
+def approved_host(host, services):
+    if not services or not HOSTNAME.fullmatch(host):
+        return False
+    exact, suffix = service_domains(tuple(services))
+    if host in exact:
+        return True
+    while host:
+        if host in suffix:
+            return True
+        host = host.partition(".")[2]
+    return False

@@ -17,7 +17,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import yaml
 
 from dns_catalog import GAME_TITLES
-import panel as p
+import panel_common as p
 
 
 PORTS = {"wireguard": 51820, "openvpn": 1194}

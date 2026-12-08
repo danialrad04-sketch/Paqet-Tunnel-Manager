@@ -1,9 +1,6 @@
 """Subscriber-scoped DNS and a fixed-policy TLS gateway for selected services."""
 import asyncio
-from collections import Counter, deque
-from concurrent.futures import TimeoutError as FutureTimeout
 import errno
-from functools import lru_cache
 import http.client
 import ipaddress
 import json
@@ -13,36 +10,42 @@ import re
 import secrets
 import socket
 import ssl
-from statistics import median
 import time
+from collections import Counter, deque
+from concurrent.futures import TimeoutError as FutureTimeout
+from statistics import median
 
+import acme
 import dns.exception
 import dns.flags
 import dns.message
 import dns.name
-import dns.opcode
-import dns.rdataclass
 import dns.rcode
 import dns.rdatatype
 import dns.rrset
-
-import dns_ops
+import dns_activation
 import dns_game
 import dns_link
+import dns_ops
+import panel_common as p
 from dns_cache import ResolverCache
-from dns_catalog import EXACT_SERVICES, GROUPS, SERVICES, catalog
-import dns_activation
-import acme
-import panel as p
-from relay import ProbeTLS, read_probe_header
-
+from dns_catalog import GROUPS, HOSTNAME, SERVICES, catalog
+from dns_catalog import approved_host as approved_host
+from dns_protocol import (
+    MAX_WORK,
+    UDP_LIMIT,
+    DatagramDNS,
+    parse_query,
+    pipe,
+    read_hello,
+    redirected,
+)
+from stream_io import ProbeTLS, read_probe_header
 
 DNS_PORT = 53
 TLS_PORT = 443
 ORIGIN_PORT = 24553
-UDP_LIMIT = 1232
 MAX_PACKET = 4096
-MAX_WORK = 192
 PLANS = {"trial": ("آزمایشی", 7), "monthly": ("ماهانه", 30), "quarterly": ("سه‌ماهه", 90), "custom": ("سفارشی", None)}
 UPSTREAMS = {
     "cloudflare": ("1.1.1.1", "cloudflare-dns.com"),
@@ -54,7 +57,6 @@ RESOLVER_PROFILES = {
     "quad9": ("quad9", "cloudflare"),
     "quad9_secure": ("quad9", "quad9_alt"),
 }
-HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 REDIRECT_TYPES = {dns.rdatatype.A, dns.rdatatype.AAAA, dns.rdatatype.SVCB, dns.rdatatype.HTTPS}
 
 
@@ -68,101 +70,6 @@ def ipv4(value, *, public=False):
     if address.is_multicast or address.is_reserved or (public and not address.is_global):
         raise ValueError("invalid IPv4")
     return str(address)
-
-
-@lru_cache(maxsize=32)
-def service_domains(packages):
-    exact, suffix = set(), set()
-    for package in packages:
-        rules = exact if package in EXACT_SERVICES else suffix
-        rules.update(SERVICES[package][1])
-    return exact, suffix
-
-
-def approved_host(host, services):
-    if not services or not HOSTNAME.fullmatch(host):
-        return False
-    exact, suffix = service_domains(tuple(services))
-    if host in exact:
-        return True
-    while host:
-        if host in suffix:
-            return True
-        host = host.partition(".")[2]
-    return False
-
-
-def client_hello_name(hello):
-    """Read the SNI extension from the body of a TLS ClientHello."""
-    position = 0
-
-    def take(size):
-        nonlocal position
-        if position + size > len(hello):
-            raise ValueError("truncated ClientHello")
-        part = hello[position:position + size]
-        position += size
-        return part
-
-    def integer(size):
-        return int.from_bytes(take(size), "big")
-
-    take(34)
-    take(integer(1))  # session ID
-    take(integer(2))  # cipher suites
-    take(integer(1))  # compression methods
-    length = integer(2)
-    if length != len(hello) - position:
-        raise ValueError("invalid extension length")
-    while position < len(hello):
-        kind = integer(2)
-        data = take(integer(2))
-        if kind != 0:
-            continue
-        if (len(data) < 6 or int.from_bytes(data[:2], "big") != len(data) - 2
-                or data[2] != 0 or int.from_bytes(data[3:5], "big") != len(data) - 5):
-            raise ValueError("invalid SNI")
-        host = data[5:].decode("ascii").lower()
-        if len(host) > 253 or not HOSTNAME.fullmatch(host):
-            raise ValueError("invalid SNI host")
-        return host
-    raise ValueError("missing SNI")
-
-
-async def read_hello(reader):
-    records, handshake = bytearray(), bytearray()
-    for _ in range(8):
-        header = await reader.readexactly(5)
-        length = int.from_bytes(header[3:], "big")
-        if header[0] != 22 or header[1] != 3 or not 1 <= length <= 16384 or len(records) + 5 + length > 65535:
-            raise ValueError("invalid TLS record")
-        record = await reader.readexactly(length)
-        records.extend(header + record)
-        handshake.extend(record)
-        if len(handshake) >= 4:
-            if handshake[0] != 1:
-                raise ValueError("expected ClientHello")
-            length = int.from_bytes(handshake[1:4], "big")
-            if len(handshake) >= length + 4:
-                return client_hello_name(handshake[4:4 + length]), records
-    raise ValueError("ClientHello limit exceeded")
-
-
-def redirected(query, address):
-    reply = dns.message.make_response(query)
-    reply.flags |= dns.flags.RA
-    if query.question[0].rdtype == dns.rdatatype.A:
-        reply.answer.append(dns.rrset.from_text(query.question[0].name, 30, "IN", "A", address))
-    return reply
-
-
-def parse_query(data):
-    query = dns.message.from_wire(data)
-    if (query.flags & dns.flags.QR or query.opcode() != dns.opcode.QUERY or len(query.question) != 1
-            or query.question[0].rdclass != dns.rdataclass.IN or query.question[0].rdtype in
-            (dns.rdatatype.ANY, dns.rdatatype.AXFR, dns.rdatatype.IXFR) or query.had_tsig):
-        raise ValueError("unsupported DNS question")
-    return query
 
 
 def pairing_profile(value):
@@ -187,52 +94,6 @@ class ResolverHTTPS(http.client.HTTPSConnection):
         except OSError:
             raw.close()
             raise
-
-
-async def pipe(left, right, remaining):
-    async def pump(source, destination):
-        while (limit := remaining()) > 0:
-            chunk = await asyncio.wait_for(source.read(32768), min(120, limit))
-            if not chunk:
-                break
-            if remaining() <= 0:
-                return
-            destination.write(chunk)
-            await asyncio.wait_for(destination.drain(), 30)
-        if destination.can_write_eof():
-            destination.write_eof()
-
-    tasks = (asyncio.create_task(pump(left[0], right[1])), asyncio.create_task(pump(right[0], left[1])))
-    try:
-        await asyncio.gather(*tasks)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-
-class DatagramDNS(asyncio.DatagramProtocol):
-    def __init__(self, service):
-        self.service = service
-
-    def connection_made(self, transport):
-        self.transport = transport
-
-    def datagram_received(self, data, client):
-        profile = self.service.authorize(client[0])
-        if profile and len(data) <= UDP_LIMIT and self.service.work < MAX_WORK:
-            self.service.work += 1
-            asyncio.create_task(self.respond(data, client, profile))
-
-    async def respond(self, data, client, profile):
-        try:
-            response = await self.service.answer(data, profile, udp=True)
-            if response and not self.transport.is_closing() and self.service.authorize(client[0], rate=False) == profile:
-                self.transport.sendto(response, client)
-        except OSError:
-            pass
-        finally:
-            self.service.work -= 1
 
 
 class GamingDNS(dns_ops.DNSOperations):

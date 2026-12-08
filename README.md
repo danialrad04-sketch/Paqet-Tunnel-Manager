@@ -66,7 +66,7 @@ The bootstrap downloads the panel files from GitHub and installs the checksum-ve
 Run the script on **both servers** as **root**:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 ---
@@ -89,7 +89,7 @@ Select **option 0**, then **option 1** to install prerequisites.
 Run the script:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 #### Configuration Steps
@@ -164,7 +164,7 @@ Steps:
 
 ```bash
 
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 
 ```
 
@@ -214,7 +214,7 @@ In **Step 8 (Kharej server)** and **Step 9 (Iran server)**, you can choose diffe
 Run the script:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 Select **option 7**, then choose one of the following:
@@ -258,7 +258,7 @@ mkdir -p /root/paqet
 3. **Run the manager script again**
 The script will automatically detect the file inside `/root/paqet/`, extract it, and complete the installation:
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh)
+curl -fsSL https://raw.githubusercontent.com/danialrad04-sketch/Paqet-Tunnel-Manager/main/paqet-manager.sh -o paqet-manager.sh && sudo bash paqet-manager.sh
 ```
 
 ---

@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from test_acme import generate_certificate
 from test_relay import free_port, relay
+import panel
 
 try:
     import dns.message
@@ -260,7 +261,7 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
             await service.enroll(token, "8.8.8.10", False)
 
     async def test_automatic_paqet_forward_is_reused_and_can_be_reverted(self):
-        manager = relay.p.Manager(True)
+        manager = panel.Manager(True)
         name = "tehran-edge"
         original = manager.full_config(name)["yaml"]
         port, rollback = manager.gaming_dns_forward(name, 24777)
@@ -468,7 +469,7 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
     async def test_failed_dns_apply_reverts_both_forward_updates(self):
-        manager = relay.p.Manager(True)
+        manager = panel.Manager(True)
         primary = "tehran-edge"
         backup = "other-egress"
         original, state, enabled = manager.samples[primary]

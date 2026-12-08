@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from test_relay import relay
+import panel
 import game_vpn as vpn
 
 
@@ -13,7 +14,7 @@ class GameVPNTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.manager = relay.p.Manager(True, 8765)
+        self.manager = panel.Manager(True, 8765)
         self.vpn = vpn.GameVPN(Path(directory.name), self.manager)
         self.gateway = {"tunnel": "frankfurt-core", "address": "8.8.8.8", "protocols": ["wireguard", "openvpn"]}
         self.vpn.gateway(self.gateway)

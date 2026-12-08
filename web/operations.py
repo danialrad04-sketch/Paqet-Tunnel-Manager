@@ -1,7 +1,5 @@
 """Local version history and operator-mediated Paqet pairing."""
-from copy import deepcopy
 import difflib
-import hashlib
 import ipaddress
 import json
 import os
@@ -9,19 +7,16 @@ import re
 import secrets
 import tempfile
 import time
+from copy import deepcopy
 from datetime import datetime, timezone
 
+import panel_common as p
 import yaml
-
-import panel as p
-
+from tunnel_state import revision
 
 HISTORY_LIMIT = 12
 GROUP = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}"
 
-
-def revision(text):
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def clean(value):

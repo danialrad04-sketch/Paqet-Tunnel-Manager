@@ -13,7 +13,7 @@ from pathlib import Path
 from string import Template
 
 import acme
-import panel as p
+import panel_common as p
 
 
 PORT = 8447

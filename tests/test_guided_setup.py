@@ -2,14 +2,13 @@ import json
 import unittest
 from unittest.mock import patch
 
-from test_relay import relay
+from panel import Manager, Problem
 
-p = relay.p
 
 
 class GuidedSetupTest(unittest.TestCase):
     def setUp(self):
-        self.manager = p.Manager(True)
+        self.manager = Manager(True)
         self.server = {"guided": True, "role": "server", "key": "local-test-key"}
         self.client = {"guided": True, "role": "client", "remote": "203.0.113.22", "port": 6589,
                        "service_port": 14105, "key": "local-test-key"}
@@ -21,7 +20,7 @@ class GuidedSetupTest(unittest.TestCase):
         self.assertNotIn(preview["name"], self.manager.samples)
 
         with patch.object(self.manager.operations, "listeners", return_value={"tcp": {6589: {"127.0.0.1"}}, "udp": {}}):
-            with self.assertRaisesRegex(p.Problem, "پیش‌نمایش تغییر کرده"):
+            with self.assertRaisesRegex(Problem, "پیش‌نمایش تغییر کرده"):
                 self.manager.create({**self.server, "confirmed": preview})
             preview = self.manager.create(self.server, preview=True)
             self.assertEqual(preview["endpoint"], ":6590")
@@ -32,7 +31,7 @@ class GuidedSetupTest(unittest.TestCase):
         report = self.manager.create(self.client, preview=True)
         self.assertEqual(report["forward"], [{"listen": "0.0.0.0:14105", "target": "127.0.0.1:14105", "protocol": "tcp"}])
         with patch.object(self.manager.operations, "listeners", return_value={"tcp": {14105: {"127.0.0.1"}}, "udp": {}}):
-            with self.assertRaisesRegex(p.Problem, "در حال استفاده"):
+            with self.assertRaisesRegex(Problem, "در حال استفاده"):
                 self.manager.create(self.client, preview=True)
 
         report = self.manager.create(self.server, preview=True)

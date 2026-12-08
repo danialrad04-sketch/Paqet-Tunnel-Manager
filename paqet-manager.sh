@@ -38,7 +38,9 @@ readonly BACKUP_DIR="/root/paqet-backups"
 
 # Repositories
 readonly GITHUB_REPO="hanselime/paqet"
-readonly MANAGER_GITHUB_REPO="behzadea12/Paqet-Tunnel-Manager"
+readonly OPTIMIZED_CORE_REPO="behzadea12/Paqet-Tunnel-Manager"
+readonly MANAGER_REPO="danialrad04-sketch/Paqet-Tunnel-Manager"
+readonly MANAGER_RELEASES="https://raw.githubusercontent.com/$MANAGER_REPO/main"
 readonly SERVICE_NAME="paqet"
 
 # Kernel optimization settings
@@ -137,13 +139,13 @@ readonly COMMON_PORTS=("443" "80" "22" "53")
 
 # Manager versions for switch option
 declare -A MANAGER_VERSIONS=(
-    ["latest"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh"
-    ["7.2"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh"
-    ["7.3"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager.sh"
-    ["7.0"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager7-0.sh"
-    ["6.0"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager6-0.sh"
-    ["5.1"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager5-1.sh"
-    ["3.8"]="https://raw.githubusercontent.com/behzadea12/Paqet-Tunnel-Manager/main/paqet-manager3-8.sh"
+    ["latest"]="$MANAGER_RELEASES/paqet-manager.sh"
+    ["7.2"]="$MANAGER_RELEASES/paqet-manager7-2.sh"
+    ["7.3"]="$MANAGER_RELEASES/paqet-manager.sh"
+    ["7.0"]="$MANAGER_RELEASES/paqet-manager7-0.sh"
+    ["6.0"]="$MANAGER_RELEASES/paqet-manager6-0.sh"
+    ["5.1"]="$MANAGER_RELEASES/paqet-manager5-1.sh"
+    ["3.8"]="$MANAGER_RELEASES/paqet-manager3-8.sh"
 )
 
 # ================================================
@@ -227,18 +229,17 @@ detect_arch() {
 
 # Get public IP
 get_public_ip() {
+    local service ip
     for service in "${IP_SERVICES[@]}"; do
-        local ip
-        ip=$(curl -4 -s --max-time 2 "$service" 2>/dev/null)
-        if [ -n "$ip" ] && [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        ip=$(curl -4fsS --max-time 2 -- "https://$service" 2>/dev/null)
+        if validate_ip "$ip"; then
             echo "$ip"
             return 0
         fi
     done
     
-    local ip
     ip=$(hostname -I | awk '{print $1}' 2>/dev/null)
-    if [ -n "$ip" ] && [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if validate_ip "$ip"; then
         echo "$ip"
         return 0
     fi
@@ -271,44 +272,35 @@ get_network_info() {
     NETWORK_INTERFACE="${NETWORK_INTERFACE:-eth0}"
 }
 
-# Validate IP address
 validate_ip() {
-    local ip=$1
-    if [[ $ip =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-        local IFS='.'
-        read -ra octets <<< "$ip"
-        for octet in "${octets[@]}"; do
-            if [[ $octet -lt 0 || $octet -gt 255 ]]; then
-                return 1
-            fi
-        done
-        return 0
-    fi
-    return 1
+    local address=$1 octet
+    local -a octets
+    [[ $address =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+    IFS=. read -r -a octets <<< "$address"
+    for octet in "${octets[@]}"; do
+        ((10#$octet <= 255)) || return 1
+    done
 }
 
-# Validate port
 validate_port() {
     local port=$1
-    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]
+    [[ $port =~ ^[0-9]+$ ]] || return 1
+    port=${port#"${port%%[!0]*}"}
+    [[ $port =~ ^[0-9]{1,5}$ ]] && ((10#$port <= 65535))
 }
 
-# Clean port list
 clean_port_list() {
-    local ports="$1"
-    ports=$(echo "$ports" | tr -d ' ')
-    local cleaned=""
-    
-    IFS=',' read -ra port_array <<< "$ports"
+    local ports=${1// /} cleaned="" port
+    local -a port_array
+    IFS=, read -r -a port_array <<< "$ports"
     for port in "${port_array[@]}"; do
         if validate_port "$port"; then
             cleaned="${cleaned:+$cleaned,}$port"
         else
-            print_warning "Invalid port '$port' removed from list"
+            print_warning "Invalid port '$port' removed from list" >&2
         fi
     done
-    
-    echo "$cleaned"
+    printf '%s\n' "$cleaned"
 }
 
 # Clean config name
@@ -318,34 +310,18 @@ clean_config_name() {
     echo "${name:-default}"
 }
 
-# Check port conflict
 check_port_conflict() {
-    local port="$1"
-    
-    if ss -tuln 2>/dev/null | grep -q ":${port} "; then
-        print_warning "Port $port is already in use!"
-        
-        local pid
-        pid=$(lsof -t -i:"$port" 2>/dev/null | head -1)
-        if [ -n "$pid" ]; then
-            local pname
-            pname=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
-            print_info "Process: $pname (PID: $pid)"
-            
-            echo ""
-            read -p "Kill this process? (y/N): " kill_choice
-            
-            if [[ "$kill_choice" =~ ^[Yy]$ ]]; then
-                kill -9 "$pid" 2>/dev/null || true
-                sleep 1
-                print_success "Process killed"
-            else
-                print_error "Cannot continue with port in use"
-                return 1
-            fi
-        fi
+    local port=$1 sockets
+    validate_port "$port" || return 1
+    port=${port#"${port%%[!0]*}"}
+    if ! sockets=$(ss -H -ltn "sport = :$port"); then
+        print_error "Could not check TCP port $port."
+        return 1
     fi
-    return 0
+    if [[ -n $sockets ]]; then
+        print_warning "TCP port $port is already in use. Choose another port."
+        return 1
+    fi
 }
 
 normalize_host_for_compare() {
@@ -610,8 +586,8 @@ configure_iptables() {
         iptables -t raw -D PREROUTING -p "$proto" --dport "$port" -j NOTRACK 2>/dev/null || true
         iptables -t raw -D OUTPUT -p "$proto" --sport "$port" -j NOTRACK 2>/dev/null || true
         
-        iptables -t raw -A PREROUTING -p "$proto" --dport "$port" -j NOTRACK
-        iptables -t raw -A OUTPUT -p "$proto" --sport "$port" -j NOTRACK
+        iptables -t raw -A PREROUTING -p "$proto" --dport "$port" -j NOTRACK || return
+        iptables -t raw -A OUTPUT -p "$proto" --sport "$port" -j NOTRACK || return
         
         # RST drop belongs on the raw tunnel port only. On a local SOCKS
         # port it blackholes RSTs between xray and paqet and leaves
@@ -619,7 +595,7 @@ configure_iptables() {
         # a previously installed drop.
         if [ "$proto" = "tcp" ] && [ "${3:-tunnel}" != "local" ]; then
             iptables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
-            iptables -t mangle -A OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP
+            iptables -t mangle -A OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP || return
         elif [ "$proto" = "tcp" ]; then
             iptables -t mangle -D OUTPUT -p tcp --sport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
             iptables -t mangle -D OUTPUT -p tcp --dport "$port" --tcp-flags RST RST -j DROP 2>/dev/null || true
@@ -630,20 +606,135 @@ configure_iptables() {
     save_iptables
 }
 
-# Create systemd service
-create_systemd_service() {
-    local config_name="$1"
-    local service_name="paqet-${config_name}"
-    
-    cat > "$SERVICE_DIR/${service_name}.service" << EOF
+yaml_text() {
+    local value=$1
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    value=${value//$'\t'/\\t}
+    value=${value//$'\r'/\\r}
+    value=${value//$'\n'/\\n}
+    value=${value//$'\u0085'/\\u0085}
+    value=${value//$'\u2028'/\\u2028}
+    value=${value//$'\u2029'/\\u2029}
+    if [[ $value =~ [[:cntrl:]] ]]; then
+        print_error 'A configuration value contains unsupported control characters.' >&2
+        return 1
+    fi
+    printf '"%s"' "$value"
+}
+
+yaml_field() {
+    local scalar
+    scalar=$(yaml_text "$2") || return
+    printf '%s: %s\n' "$1" "$scalar"
+}
+
+yaml_uint_field() {
+    local field=$1 value=$2
+    [[ -n $value ]] || return 0
+    value=${value#"${value%%[!0]*}"}
+    value=${value:-0}
+    if ! [[ $value =~ ^[0-9]{1,10}$ ]] || ((10#$value > 2147483647)); then
+        print_error "Invalid numeric setting: ${field#"${field%%[! ]*}"}" >&2
+        return 1
+    fi
+    printf '%s: %d\n' "$field" "$((10#$value))"
+}
+
+render_kcp_yaml() {
+    local connections=$1 tcp_buffer=$2 udp_buffer=$3 secret=$4 mode=$5 block=$6 mtu=$7 manual=$8
+    local field value
+    printf 'transport:\n  protocol: kcp\n'
+    yaml_uint_field '  conn' "$connections" || return
+    yaml_uint_field '  tcpbuf' "$tcp_buffer" || return
+    yaml_uint_field '  udpbuf' "$udp_buffer" || return
+    printf '  kcp:\n'
+    yaml_field '    key' "$secret" || return
+    yaml_field '    mode' "$mode" || return
+    yaml_field '    block' "$block" || return
+    yaml_uint_field '    mtu' "$mtu" || return
+    if [[ $mode == manual && -n $manual ]]; then
+        while IFS=: read -r field value; do
+            value=${value# }
+            case $field in
+                mode|"") ;;
+                wdelay|acknodelay)
+                    [[ $value == true || $value == false ]] || return 1
+                    printf '    %s: %s\n' "$field" "$value"
+                    ;;
+                nodelay|interval|resend|nocongestion|rcvwnd|sndwnd|smuxbuf|streambuf|dshard|pshard)
+                    yaml_uint_field "    $field" "$value" || return
+                    ;;
+                *) return 1 ;;
+            esac
+        done <<< "$manual"
+    fi
+}
+
+render_forward_yaml() {
+    local port=$1 protocol=$2
+    printf '  - listen: "0.0.0.0:%s"\n    target: "127.0.0.1:%s"\n    protocol: %s\n' "$port" "$port" "$protocol"
+}
+
+render_socks_yaml() {
+    local port=$1 username=$2 password=$3
+    printf 'socks5:\n'
+    yaml_field '  - listen' "127.0.0.1:$port" || return
+    if [[ -n $username ]]; then
+        yaml_field '    username' "$username" || return
+        yaml_field '    password' "$password" || return
+    fi
+}
+
+render_cli_tunnel_yaml() {
+    local role=$1 address=$2 local_address=$3 interface=$4 mac=$5 buffer=$6 routes=$7
+    shift 7
+    printf 'role: %s\nlog:\n  level: error\n' "$role"
+    if [[ $role == server ]]; then
+        printf 'listen:\n'
+    else
+        printf '%s\n' "$routes"
+        printf 'server:\n'
+    fi
+    yaml_field '  addr' "$address" || return
+    printf 'network:\n'
+    yaml_field '  interface' "$interface" || return
+    printf '  ipv4:\n'
+    yaml_field '    addr' "$local_address" || return
+    yaml_field '    router_mac' "$mac" || return
+    printf '  tcp:\n    local_flag: ["PA"]\n'
+    if [[ $role == client ]]; then
+        printf '    remote_flag: ["PA"]\n'
+    fi
+    if [[ -n $buffer ]]; then
+        printf '  pcap:\n'
+        yaml_uint_field '    sockbuf' "$buffer" || return
+    fi
+    render_kcp_yaml "$@"
+}
+
+cli_tunnel_revision() {
+    local path
+    for path in "$@"; do
+        if [[ -e $path || -L $path ]]; then
+            stat -c '%d:%i:%s:%y:%z' -- "$path" || return
+        else
+            printf '%s\n' missing
+        fi
+    done
+}
+
+render_cli_unit() {
+    local name=$1 core=$2 config=$3
+    cat <<EOF
 [Unit]
-Description=Paqet Tunnel (${config_name})
+Description=Paqet Tunnel ($name)
 After=network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=$BIN_DIR/paqet run -c $CONFIG_DIR/${config_name}.yaml
+ExecStart=$core run -c $config
 Restart=always
 RestartSec=5
 LimitNOFILE=65535
@@ -652,104 +743,233 @@ Environment="GOMAXPROCS=0"
 [Install]
 WantedBy=multi-user.target
 EOF
-    
-    systemctl daemon-reload
-    print_success "Service created: ${service_name}"
 }
+
+restore_cli_tunnel() {
+    if [[ $(cli_tunnel_revision "$config") != "$written_config" ]]; then
+        print_error 'The current configuration changed after setup began.' >&2
+        return 1
+    fi
+    if [[ $unit_created == yes && $(cli_tunnel_revision "$fragment") != "$written_unit" ]]; then
+        print_error 'The current service unit changed after setup began.' >&2
+        return 1
+    fi
+    if [[ $activation_attempted == yes ]]; then
+        systemctl stop "$service" || return
+        case $was_enabled in
+            enabled) ;;
+            enabled-runtime)
+                systemctl disable "$service" && systemctl enable --runtime "$service" || return
+                ;;
+            *) systemctl disable "$service" || return ;;
+        esac
+    fi
+    if [[ $unit_created == yes ]]; then
+        rm -- "$fragment" || return
+    fi
+    if [[ $config_written == yes ]]; then
+        if [[ -f $work/previous.yaml ]]; then
+            mv -fT -- "$work/previous.yaml" "$config" || return
+        else
+            rm -- "$config" || return
+        fi
+    fi
+    if [[ $unit_created == yes ]]; then
+        systemctl daemon-reload || return
+    fi
+    if [[ $was_active == yes && $activation_attempted == yes ]]; then
+        systemctl start "$service" || return
+        sleep 0.7
+        systemctl is-active --quiet "$service" || return
+    fi
+}
+
+finish_cli_tunnel() {
+    local status=$?
+    trap - EXIT INT TERM
+    if [[ $status != 0 && $config_written == yes ]]; then
+        if ! restore_cli_tunnel; then
+            print_error "Automatic rollback could not finish. Check $service and $work." >&2
+            exit "$status"
+        fi
+        print_error 'The previous tunnel state was restored.' >&2
+    fi
+    rm -rf -- "$work"
+    if [[ -n $staged_unit ]]; then rm -f -- "$staged_unit"; fi
+    exit "$status"
+}
+
+provision_cli_tunnel() (
+    local config_dir=$1 unit_dir=$2 core=$3 name=$4 expected=$5 renderer=$6
+    shift 6
+    local service="paqet-$name.service" config="$config_dir/$name.yaml"
+    local fragment="$unit_dir/$service"
+    local work staged_unit= current was_enabled= was_active=no
+    local config_written=no unit_created=no activation_attempted=no written_config= written_unit=
+    umask 077
+    mkdir -p -- "$config_dir" || exit 1
+    exec 7>>"$config_dir/.write.lock" || exit 1
+    flock -n 7 || { print_error 'Another tunnel change is in progress.'; exit 1; }
+    current=$(cli_tunnel_revision "$config" "$fragment") || exit 1
+    if [[ $current != "$expected" || -L $config || -L $fragment ]]; then
+        print_error 'The configuration or unit changed during setup. Open the setup again.'
+        exit 1
+    fi
+    if [[ -f $fragment ]] && ! grep -Fxq -- "ExecStart=$core run -c $config" "$fragment"; then
+        print_error 'The existing service starts with a different command. Choose another tunnel name.'
+        exit 1
+    fi
+    if [[ ! -e $fragment ]] && list_paqet_units | grep -Fxq -- "$service"; then
+        print_error 'A service with this name is already registered elsewhere.'
+        exit 1
+    fi
+
+    work=$(mktemp -d "$config_dir/.paqet-setup.XXXXXX") || exit 1
+    trap finish_cli_tunnel EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    "$renderer" "$@" > "$work/next.yaml" || exit 1
+    if [[ -f $config ]]; then
+        cp -a -- "$config" "$work/previous.yaml" || exit 1
+    fi
+    if systemctl is-active --quiet "$service"; then
+        was_active=yes
+    fi
+    was_enabled=$(systemctl is-enabled "$service" 2>/dev/null) || true
+
+    if [[ ! -e $fragment ]]; then
+        staged_unit=$(mktemp "$unit_dir/.paqet-unit.XXXXXX") || exit 1
+        render_cli_unit "$name" "$core" "$config" > "$staged_unit" || exit 1
+        chmod 0644 "$staged_unit" || exit 1
+    fi
+    [[ $(cli_tunnel_revision "$config" "$fragment") == "$expected" ]] || exit 1
+    if [[ -f $work/previous.yaml ]]; then
+        mv -fT -- "$work/next.yaml" "$config" || exit 1
+    else
+        ln -T -- "$work/next.yaml" "$config" || exit 1
+    fi
+    config_written=yes
+    written_config=$(cli_tunnel_revision "$config") || exit 1
+    if [[ -n $staged_unit ]]; then
+        ln -T -- "$staged_unit" "$fragment" || exit 1
+        unit_created=yes
+        written_unit=$(cli_tunnel_revision "$fragment") || exit 1
+    fi
+    systemctl daemon-reload || exit 1
+    activation_attempted=yes
+    systemctl enable "$service" || exit 1
+    systemctl restart "$service" || exit 1
+    sleep 0.7
+    systemctl is-active --quiet "$service"
+)
 
 # ================================================
 # CRONJOB MANAGEMENT
 # ================================================
 
-# Add auto-restart cronjob
-add_auto_restart_cronjob() {
-    local service_name="$1"
-    local cron_interval="$2"
-    local cron_command="systemctl restart ${service_name}"
-    
-    local cron_line="${RESTART_INTERVALS[$cron_interval]} $cron_command"
-    [ -z "$cron_line" ] && { print_error "Invalid cron interval"; return 1; }
-    
-    if crontab -l 2>/dev/null | grep -q "$cron_command"; then
-        crontab -l 2>/dev/null | grep -v "$cron_command" | crontab -
-    fi
-    
-    (crontab -l 2>/dev/null; echo "$cron_line") | crontab -
-    
-    if [ $? -eq 0 ]; then
-        print_success "Cronjob added: $cron_interval restart for $service_name"
-        return 0
-    else
-        print_error "Failed to add cronjob"
+read_crontab() {
+    local listing
+    if listing=$(LC_ALL=C crontab -l 2>&1); then
+        printf '%s\n' "$listing"
+    elif [[ $listing != 'no crontab for '* ]]; then
+        printf '%s\n' "$listing" >&2
         return 1
     fi
 }
 
-# Remove cronjob
-remove_cronjob() {
-    local service_name="$1"
-    local cron_command="systemctl restart ${service_name}"
-    
-    if crontab -l 2>/dev/null | grep -q "$cron_command"; then
-        crontab -l 2>/dev/null | grep -v "$cron_command" | crontab -
-        print_success "Cronjob removed for $service_name"
+paqet_cron_rows() {
+    local operation=$1 service=${2%.service}
+    awk -v mode="$operation" -v unit="$service" '
+        {
+            command = $1 ~ /^@/ ? 2 : 6
+            matching = $1 !~ /^#/ && $command == "systemctl" &&
+                $(command + 1) == "restart" &&
+                ($(command + 2) == unit || $(command + 2) == unit ".service") &&
+                (NF == command + 2 || $(command + 3) ~ /^#/)
+            if ((mode == "show" && matching) || (mode == "keep" && !matching)) print
+        }
+    '
+}
+
+edit_restart_schedule() (
+    local service=${1%.service} schedule=$2 listing updated
+    if ! [[ $service =~ ^paqet-[A-Za-z0-9_-]+$ ]]; then
+        print_error 'Invalid Paqet service name.'
+        return 1
+    fi
+    exec 9>/run/lock/paqet-manager-cron.lock || return
+    flock 9 || return
+    listing=$(read_crontab) || return
+    updated=$(printf '%s\n' "$listing" | paqet_cron_rows keep "$service") || return
+    if [[ -n $schedule ]]; then
+        [[ -z $updated ]] || updated+=$'\n'
+        updated+="$schedule systemctl restart $service"
+    fi
+    if [[ $updated == "$listing" ]]; then
         return 0
     fi
-    print_info "No cronjob found for $service_name"
-    return 1
-}
+    printf '%s\n' "$updated" | crontab -
+)
 
-# View cronjob
-view_cronjob() {
-    local service_name="$1"
-    local cron_command="systemctl restart ${service_name}"
-    
-    echo -e "${YELLOW}Cronjobs for $service_name:${NC}"
-    if crontab -l 2>/dev/null | grep -q "$cron_command"; then
-        crontab -l 2>/dev/null | grep "$cron_command"
+add_auto_restart_cronjob() {
+    local service=$1 interval=$2
+    if ! [[ $interval =~ ^[0-9]{1,2}(min|hour|day)$ ]] || [[ -z ${RESTART_INTERVALS[$interval]:-} ]]; then
+        print_error 'Invalid restart interval.'
+        return 1
+    fi
+    if edit_restart_schedule "$service" "${RESTART_INTERVALS[$interval]}"; then
+        print_success "Automatic restart scheduled every $interval for $service."
     else
-        print_info "No cronjob found"
+        print_error "Unable to update the restart schedule for $service."
+        return 1
     fi
 }
 
-# Manage cronjob menu
+remove_cronjob() {
+    local service=$1
+    if edit_restart_schedule "$service" ""; then
+        print_success "No automatic restart is scheduled for $service."
+    else
+        print_error "Unable to remove the restart schedule for $service."
+        return 1
+    fi
+}
+
+view_cronjob() {
+    local service=$1 listing rows
+    listing=$(read_crontab) || { print_error 'Unable to read the crontab.'; return 1; }
+    rows=$(printf '%s\n' "$listing" | paqet_cron_rows show "$service") || return
+    printf '%s\n' "${rows:-No automatic restart scheduled.}"
+}
+
 manage_cronjob() {
-    local service_name="$1"
-    local display_name="$2"
-    
+    local service=$1 name=$2 choice index
+    local -a intervals=()
+    mapfile -t intervals < <(printf '%s\n' "${!RESTART_INTERVALS[@]}" | sort)
+    local remove_choice=$((${#intervals[@]} + 1))
+
     while true; do
         clear
         show_banner
-        echo -e "${YELLOW}Manage Cronjob for: $display_name${NC}\n"
-        
-        echo -e "${CYAN}Current cronjob:${NC}"
-        view_cronjob "$service_name"
-        echo -e "\n${CYAN}Add/Change Cronjob:${NC}"
-        
-        local i=1
-        local intervals=()
-        while IFS= read -r interval; do
-            intervals+=("$interval")
-            echo " $((i++)). $interval"
-        done < <(printf '%s\n' "${!RESTART_INTERVALS[@]}" | sort)
-        echo " $i. Remove cronjob"
-        echo " 0. Back"
-        echo ""
-        
-        read -p "Choose option [0-$i]: " cron_choice
-        
-        if [ "$cron_choice" = "0" ]; then
-            return
-        elif [ "$cron_choice" -eq "$i" ]; then
-            remove_cronjob "$service_name"
-            pause
-        elif [ "$cron_choice" -ge 1 ] && [ "$cron_choice" -lt "$i" ]; then
-            add_auto_restart_cronjob "$service_name" "${intervals[$((cron_choice-1))]}"
-            pause
+        printf 'Automatic restart for %s\n' "$name"
+        view_cronjob "$service"
+        printf '\n'
+        for index in "${!intervals[@]}"; do
+            printf ' %d. Every %s\n' "$((index + 1))" "${intervals[index]}"
+        done
+        printf ' %d. Remove schedule\n 0. Back\n' "$remove_choice"
+
+        read -r -p 'Choose an option: ' choice || return 0
+        if [[ $choice == 0 ]]; then
+            return 0
+        elif [[ $choice == "$remove_choice" ]]; then
+            remove_cronjob "$service"
+        elif [[ $choice =~ ^[1-9][0-9]?$ ]] && ((choice < remove_choice)); then
+            add_auto_restart_cronjob "$service" "${intervals[choice - 1]}"
         else
-            print_error "Invalid choice"
-            sleep 1
+            print_error 'Invalid choice.'
         fi
+        pause
     done
 }
 
@@ -757,41 +977,26 @@ manage_cronjob() {
 # SERVICE MANAGEMENT
 # ================================================
 
-# Get service details
-get_service_details() {
-    local service_name="$1"
-    local config_name="${service_name#paqet-}"
-    local config_file="$CONFIG_DIR/$config_name.yaml"
-    
-    local type="unknown"
-    local mode="fast"
-    local mtu="-"
-    local conn="-"
-    local cron="No"
-    
-    if [ -f "$config_file" ]; then
-        type=$(grep "^role:" "$config_file" 2>/dev/null | awk '{print $2}' | tr -d '"' || echo "unknown")
-        
-        local mode_line
-        mode_line=$(grep "mode:" "$config_file" 2>/dev/null | head -1)
-        [ -n "$mode_line" ] && mode=$(echo "$mode_line" | awk '{print $2}' | tr -d '"')
-        
-        if grep -q "mtu:" "$config_file" 2>/dev/null; then
-            local mtu_line
-            mtu_line=$(grep "mtu:" "$config_file" 2>/dev/null | head -1)
-            [ -n "$mtu_line" ] && mtu=$(echo "$mtu_line" | awk '{print $2}' | tr -d '"')
-        fi
-        
-        if grep -q "conn:" "$config_file" 2>/dev/null; then
-            local conn_line
-            conn_line=$(grep "conn:" "$config_file" 2>/dev/null | head -1)
-            [ -n "$conn_line" ] && conn=$(echo "$conn_line" | awk '{print $2}' | tr -d '"')
-        fi
+service_config_file() {
+    local service=${1%.service}
+    local name=${service#paqet-}
+    if [[ -f "$CONFIG_DIR/$name.yml" && ! -f "$CONFIG_DIR/$name.yaml" ]]; then
+        printf '%s\n' "$CONFIG_DIR/$name.yml"
+    else
+        printf '%s\n' "$CONFIG_DIR/$name.yaml"
     fi
-    
-    crontab -l 2>/dev/null | grep -q "systemctl restart $service_name" && cron="Yes"
-    
-    echo "$type $mode $mtu $conn $cron"
+}
+
+get_service_details() {
+    local service=$1 config summary schedule cron=No
+    config=$(service_config_file "$service")
+    summary="unknown fast - -"
+    if [[ -f "$config" ]]; then
+        summary=$(kcp_config summary "$config" 2>/dev/null) || summary="unknown fast - -"
+    fi
+    schedule=$(read_crontab 2>/dev/null | paqet_cron_rows show "$service")
+    [[ -z $schedule ]] || cron=Yes
+    printf '%s %s\n' "$summary" "$cron"
 }
 
 # Manage single service
@@ -811,7 +1016,7 @@ manage_single_service() {
         echo -e "${GREEN}╚══════════════════════════════════════════════════════════════╝${NC}\n"
         
         local status
-        status=$(systemctl is-active "$selected_service" 2>/dev/null || echo "unknown")
+        status=$(systemctl is-active "$selected_service" 2>/dev/null) || status=${status:-unknown}
         
         echo -e "${CYAN}Status:${NC} "
         case "$status" in
@@ -821,13 +1026,9 @@ manage_single_service() {
             *) echo -e "${WHITE}⚪ Unknown${NC}" ;;
         esac
         
-        local details
-        details=$(get_service_details "${selected_service%.service}")
-        local type=$(echo "$details" | awk '{print $1}')
-        local mode=$(echo "$details" | awk '{print $2}')
-        local mtu=$(echo "$details" | awk '{print $3}')
-        local conn=$(echo "$details" | awk '{print $4}')
-        local cron=$(echo "$details" | awk '{print $5}')
+        local type mode mtu conn cron cfg
+        read -r type mode mtu conn cron <<< "$(get_service_details "$selected_service")"
+        cfg=$(service_config_file "$selected_service")
         
         echo -e "\n${CYAN}Details:${NC}"
         echo -e "${CYAN}┌──────────────────────────────────────────────┐${NC}"
@@ -851,48 +1052,40 @@ manage_single_service() {
         echo " 0. ↩️  Back"
         echo ""
         
-        read -p "Choose action [0-9]: " action
-        
+        local action
+        read -r -p "Choose action [0-9]: " action || return 0
+
         case "$action" in
             0) return ;;
-            1) systemctl start "$selected_service" >/dev/null 2>&1
-               print_success "Service started"
-               sleep 1.5 ;;
-            2) systemctl stop "$selected_service" >/dev/null 2>&1
-               print_success "Service stopped"
-               sleep 1.5 ;;
-            3) systemctl restart "$selected_service" >/dev/null 2>&1
-               print_success "Service restarted"
-               sleep 1.5 ;;
+            1) change_service_states start "$selected_service"; pause ;;
+            2) change_service_states stop "$selected_service"; pause ;;
+            3) change_service_states restart "$selected_service"; pause ;;
             4) echo ""
                systemctl status "$selected_service" --no-pager -l
                pause ;;
             5) echo ""
                journalctl -u "$selected_service" -n 25 --no-pager
                pause ;;
-            6) local cfg="$CONFIG_DIR/$display_name.yaml"
-               if [ -f "$cfg" ]; then
+            6) if [[ -f $cfg ]]; then
                    echo -e "\n${YELLOW}Editing: $cfg${NC}"
                    local editor="nano"
                    command -v nano &>/dev/null || editor="vi"
-                   $editor "$cfg"
+                   if ! "$editor" "$cfg"; then
+                       print_error 'Configuration editor exited unsuccessfully.'
+                       pause
+                       continue
+                   fi
                    
-                   read -p "Restart service to apply changes? (y/N): " restart_choice
-                   if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
-                       systemctl restart "$selected_service" >/dev/null 2>&1
-                       if systemctl is-active --quiet "$selected_service"; then
-                           print_success "Service restarted"
-                       else
-                           print_error "Service failed to start"
-                           systemctl status "$selected_service" --no-pager -l
-                       fi
+                   local restart_choice
+                   if read -r -p "Restart service to apply changes? (y/N): " restart_choice &&
+                       [[ $restart_choice =~ ^[Yy]$ ]]; then
+                       change_service_states restart "$selected_service"
                    fi
                else
                    print_error "Config file not found"
                fi
                pause ;;
-            7) local cfg="$CONFIG_DIR/$display_name.yaml"
-               if [ -f "$cfg" ]; then
+            7) if [[ -f $cfg ]]; then
                    echo -e "\n${CYAN}$cfg${NC}\n"
                    cat "$cfg"
                else
@@ -906,7 +1099,7 @@ manage_single_service() {
                    systemctl stop "$selected_service" 2>/dev/null || true
                    systemctl disable "$selected_service" 2>/dev/null || true
                    rm -f "$SERVICE_DIR/$selected_service" 2>/dev/null || true
-                   rm -f "$CONFIG_DIR/$display_name.yaml" 2>/dev/null || true
+                   rm -f -- "$cfg" 2>/dev/null || true
                    systemctl daemon-reload 2>/dev/null || true
                    print_success "Service removed"
                    pause
@@ -929,8 +1122,7 @@ manage_services() {
         echo -e "${GREEN}╚═══════════════════════════════════════════════════════════════════════════════════════════════════════════╝${NC}\n"
         
         local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
+        mapfile -t services < <(list_paqet_units)
         
         if [[ ${#services[@]} -eq 0 ]]; then
             echo -e "${YELLOW}No Paqet services found.${NC}\n"
@@ -947,14 +1139,9 @@ manage_services() {
             local service_name="${svc%.service}"
             local display_name="${service_name#paqet-}"
             local status
-            status=$(systemctl is-active "$svc" 2>/dev/null || echo "unknown")
-            local details
-            details=$(get_service_details "$service_name")
-            local type=$(echo "$details" | awk '{print $1}')
-            local mode=$(echo "$details" | awk '{print $2}')
-            local mtu=$(echo "$details" | awk '{print $3}')
-            local conn=$(echo "$details" | awk '{print $4}')
-            local cron=$(echo "$details" | awk '{print $5}')
+            status=$(systemctl is-active "$svc" 2>/dev/null) || status=${status:-unknown}
+            local type mode mtu conn cron
+            read -r type mode mtu conn cron <<< "$(get_service_details "$svc")"
             
             local status_color=""
             case "$status" in
@@ -985,11 +1172,12 @@ manage_services() {
         echo -e " 1–${#services[@]}. Select a service to manage"
         echo ""
         
-        read -p "Enter choice (0 to cancel): " choice
+        local choice
+        read -r -p "Enter choice (0 to cancel): " choice || return 0
         
         [ "$choice" = "0" ] && return
         
-        if ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#services[@]} )); then
+        if ! [[ $choice =~ ^[1-9][0-9]{0,5}$ ]] || ((choice > ${#services[@]})); then
             print_error "Invalid selection"
             sleep 1.5
             continue
@@ -1270,20 +1458,25 @@ configure_server() {
         
         # [1/12] Service Name
         echo -en "${YELLOW}[1/12] Service Name (e.g: myserver) : ${NC}"
-        read -r config_name
+        read -r config_name || return 0
         config_name=$(clean_config_name "${config_name:-server}")
         echo -e "[1/12] Service Name : ${CYAN}$config_name${NC}"
         load_core_defaults
         
-        if [ -f "$CONFIG_DIR/${config_name}.yaml" ]; then
-            print_warning "Config '$config_name' already exists!"
-            read -p "Overwrite? (y/N): " ow
-            [[ ! "$ow" =~ ^[Yy]$ ]] && continue
+        local config_file="$CONFIG_DIR/$config_name.yaml"
+        local unit_file="$SERVICE_DIR/paqet-$config_name.service"
+        local expected overwrite=no choice
+        expected=$(cli_tunnel_revision "$config_file" "$unit_file") || return 1
+        if [[ -e $config_file || -L $config_file || -e $unit_file || -L $unit_file ]]; then
+            print_warning "Tunnel '$config_name' already has configuration or a unit."
+            read -r -p "Replace the configuration? (y/N): " choice || return 0
+            [[ $choice =~ ^[Yy]$ ]] || continue
+            overwrite=yes
         fi
         
         # [2/12] Listen Port
         echo -en "${YELLOW}[2/12] Listen Port (default: $DEFAULT_LISTEN_PORT) : ${NC}"
-        read -r port
+        read -r port || return 0
         port="${port:-$DEFAULT_LISTEN_PORT}"
         
         if ! validate_port "$port"; then
@@ -1293,7 +1486,7 @@ configure_server() {
         fi
         echo -e "[2/12] Listen Port : ${CYAN}$port${NC}"
         
-        if ! check_port_conflict "$port"; then
+        if [[ $overwrite == no ]] && ! check_port_conflict "$port"; then
             pause "Press Enter to retry..."
             continue
         fi
@@ -1302,11 +1495,11 @@ configure_server() {
         local secret_key
         secret_key=$(generate_secret_key)
         echo -e "${YELLOW}[3/12] Secret Key : ${GREEN}$secret_key${NC} (press Enter for auto-generate)"
-        read -p "Use this key? (Y/n): " use
+        read -p "Use this key? (Y/n): " use || return 0
         
         if [[ "$use" =~ ^[Nn]$ ]]; then
             echo -en "${YELLOW}[3/12] Secret Key : ${NC}"
-            read -r secret_key
+            read -r secret_key || return 0
             if [ ${#secret_key} -lt 8 ]; then
                 print_error "Too short (min 8 characters)"
                 continue
@@ -1324,7 +1517,7 @@ configure_server() {
         echo ""
 
         local mode_choice
-        read -p "[4/12] Choose KCP mode [0-4] (default 1): " mode_choice
+        read -p "[4/12] Choose KCP mode [0-4] (default 1): " mode_choice || return 0
         mode_choice="${mode_choice:-1}"
 
         local mode_name
@@ -1347,7 +1540,7 @@ configure_server() {
         
         # [5/12] Connections
         echo -en "${YELLOW}[5/12] Connections [1-32, 0=skip] (core default ${CORE_CONN:-unset}): ${NC}"
-        read -r conn_input
+        read -r conn_input || return 0
         local conn=""
         if [ -z "$conn_input" ]; then
             conn="$CORE_CONN"
@@ -1365,7 +1558,7 @@ configure_server() {
         
         # [6/12] MTU
         echo -en "${YELLOW}[6/12] MTU [100-9000, 0=skip] (core default ${CORE_MTU:-unset}): ${NC}"
-        read -r mtu_input
+        read -r mtu_input || return 0
         local mtu=""
         if [ -z "$mtu_input" ]; then
             mtu="$CORE_MTU"
@@ -1391,7 +1584,7 @@ configure_server() {
         echo ""
         
         local enc_choice
-        read -p "[7/12] Choose encryption [1-11] (default ${CORE_ENC:-2}, aes): " enc_choice
+        read -p "[7/12] Choose encryption [1-11] (default ${CORE_ENC:-2}, aes): " enc_choice || return 0
         enc_choice="${enc_choice:-${CORE_ENC:-2}}"
         
         local block
@@ -1401,7 +1594,7 @@ configure_server() {
         
         # [8/12] pcap sockbuf
         echo -en "${YELLOW}[8/12] pcap sockbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r pcap_input
+        read -r pcap_input || return 0
         local pcap_sockbuf=""
         
         if [ -n "$pcap_input" ] && [ "$pcap_input" != "0" ]; then
@@ -1419,7 +1612,7 @@ configure_server() {
         
         # [9/12] transport tcpbuf
         echo -en "${YELLOW}[9/12] transport tcpbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r tcpbuf_input
+        read -r tcpbuf_input || return 0
         local transport_tcpbuf=""
         
         if [ -n "$tcpbuf_input" ] && [ "$tcpbuf_input" != "0" ]; then
@@ -1436,7 +1629,7 @@ configure_server() {
         
         # [10/12] transport udpbuf
         echo -en "${YELLOW}[10/12] transport udpbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r udpbuf_input
+        read -r udpbuf_input || return 0
         local transport_udpbuf=""
         
         if [ -n "$udpbuf_input" ] && [ "$udpbuf_input" != "0" ]; then
@@ -1459,66 +1652,11 @@ configure_server() {
             install_paqet || continue
         fi
         
-        configure_iptables "$port" "tcp"
-        mkdir -p "$CONFIG_DIR"
-        
-        # Build server config with proper indentation
-        {
-            echo "# Paqet Server Configuration"
-            echo "role: \"server\""
-            echo "log:"
-            echo "  level: \"error\""
-            echo "listen:"
-            echo "  addr: \":$port\""
-            echo "network:"
-            echo "  interface: \"$NETWORK_INTERFACE\""
-            echo "  ipv4:"
-            echo "    addr: \"$LOCAL_IP:$port\""
-            echo "    router_mac: \"$GATEWAY_MAC\""
-            echo "  tcp:"
-            echo "    local_flag: [\"PA\"]"
-            
-            if [[ -n "$pcap_sockbuf" ]]; then
-                echo "  pcap:"
-                echo "    sockbuf: $pcap_sockbuf"
-            fi
-            
-            echo "transport:"
-            echo "  protocol: \"kcp\""
-            
-            [[ -n "$conn" ]] && echo "  conn: $conn"
-            [[ -n "$transport_tcpbuf" ]] && echo "  tcpbuf: $transport_tcpbuf"
-            [[ -n "$transport_udpbuf" ]] && echo "  udpbuf: $transport_udpbuf"
-            
-            echo "  kcp:"
-            echo "    key: \"$secret_key\""
-            
-            if [ "$mode_name" = "manual" ] && [ -n "$kcp_fragment" ]; then
-                # For manual mode, add block and mtu separately
-                echo "    mode: \"manual\""
-                echo "    block: \"$block\""
-                [[ -n "$mtu" ]] && echo "    mtu: $mtu"
-                # Add remaining manual settings from kcp_fragment
-                while IFS= read -r line; do
-                    if [[ -n "$line" ]] && ! echo "$line" | grep -q "mode:"; then
-                        echo "    $line"
-                    fi
-                done <<< "$kcp_fragment"
-            else
-                # For non-manual modes
-                echo "    mode: \"$mode_name\""
-                echo "    block: \"$block\""
-                [[ -n "$mtu" ]] && echo "    mtu: $mtu"
-            fi
-        } > "$CONFIG_DIR/${config_name}.yaml"
-        
-        echo -e "[+] Configuration saved : ${CYAN}$CONFIG_DIR/${config_name}.yaml${NC}"
-        
-        create_systemd_service "$config_name"
-        local svc="paqet-${config_name}"
-        systemctl enable "$svc" --now >/dev/null 2>&1
-        
-        if systemctl is-active --quiet "$svc"; then
+        local svc="paqet-${config_name}.service"
+        if provision_cli_tunnel "$CONFIG_DIR" "$SERVICE_DIR" "$BIN_DIR/paqet" "$config_name" "$expected" \
+            render_cli_tunnel_yaml server ":$port" "$LOCAL_IP:$port" "$NETWORK_INTERFACE" "$GATEWAY_MAC" "$pcap_sockbuf" "" \
+            "$conn" "$transport_tcpbuf" "$transport_udpbuf" "$secret_key" "$mode_name" "$block" "$mtu" "$kcp_fragment"; then
+            configure_iptables "$port" tcp || print_warning 'Tunnel is active, but firewall setup failed.'
             print_success "Server started successfully"
             echo -e "\n${GREEN}╔══════════════════════════════════════════════════════════════╗${NC}"
             echo -e "${GREEN}║ Server Ready                                                  ║${NC}"
@@ -1552,7 +1690,7 @@ configure_server() {
             echo -e " 3. Type ${YELLOW}exit${NC} to exit"
             echo ""
             
-            read -p "Your choice [Enter/menu/exit]: " post_choice
+            read -p "Your choice [Enter/menu/exit]: " post_choice || return 0
             
             case "${post_choice,,}" in
                 ""|enter)
@@ -1610,36 +1748,42 @@ configure_client() {
         
         # [1/15] Service Name
         echo -en "${YELLOW}[1/15] Service Name (e.g: myclient) : ${NC}"
-        read -r config_name
+        read -r config_name || return 0
         config_name=$(clean_config_name "${config_name:-client}")
         echo -e "[1/15] Service Name : ${CYAN}$config_name${NC}"
         load_core_defaults
         
-        if [ -f "$CONFIG_DIR/${config_name}.yaml" ]; then
-            print_warning "Config already exists!"
-            read -p "Overwrite? (y/N): " ow
-            [[ ! "$ow" =~ ^[Yy]$ ]] && continue
+        local config_file="$CONFIG_DIR/$config_name.yaml"
+        local unit_file="$SERVICE_DIR/paqet-$config_name.service"
+        local expected overwrite=no choice
+        expected=$(cli_tunnel_revision "$config_file" "$unit_file") || return 1
+        if [[ -e $config_file || -L $config_file || -e $unit_file || -L $unit_file ]]; then
+            print_warning "Tunnel '$config_name' already has configuration or a unit."
+            read -r -p "Replace the configuration? (y/N): " choice || return 0
+            [[ $choice =~ ^[Yy]$ ]] || continue
+            overwrite=yes
         fi
         
         # [2/15] Server IP
         echo -en "${YELLOW}[2/15] Server IP (kharej e.g: 45.76.123.89) : ${NC}"
-        read -r server_ip
+        read -r server_ip || return 0
         [ -z "$server_ip" ] && { print_error "Server IP required"; continue; }
         validate_ip "$server_ip" || { print_error "Invalid IP format"; continue; }
         echo -e "[2/15] Server IP : ${CYAN}$server_ip${NC}"
         
         # [3/15] Server Port
         echo -en "${YELLOW}[3/15] Server Port (default: $DEFAULT_LISTEN_PORT) : ${NC}"
-        read -r server_port
+        read -r server_port || return 0
         server_port="${server_port:-$DEFAULT_LISTEN_PORT}"
         validate_port "$server_port" || { print_error "Invalid port"; continue; }
         echo -e "[3/15] Server Port : ${CYAN}$server_port${NC}"
         
         # [4/15] Secret Key
         echo -en "${YELLOW}[4/15] Secret Key (from server) : ${NC}"
-        read -r secret_key
+        read -rs secret_key || return 0
+        printf '\n'
         [ -z "$secret_key" ] && { print_error "Secret key required"; continue; }
-        echo -e "[4/15] Secret Key : ${GREEN}$secret_key${NC}"
+        print_info "Secret key received."
         
         # [5/15] KCP Mode
         echo -e "\n${CYAN}KCP Mode Selection${NC}"
@@ -1651,7 +1795,7 @@ configure_client() {
         echo ""
 
         local mode_choice
-        read -p "[5/15] Choose KCP mode [0-4] (default 1): " mode_choice
+        read -p "[5/15] Choose KCP mode [0-4] (default 1): " mode_choice || return 0
         mode_choice="${mode_choice:-1}"
 
         local mode_name
@@ -1674,7 +1818,7 @@ configure_client() {
         
         # [6/15] Connections
         echo -en "${YELLOW}[6/15] Connections [1-32, 0=skip] (core default ${CORE_CONN:-unset}): ${NC}"
-        read -r conn_input
+        read -r conn_input || return 0
         local conn=""
         if [ -z "$conn_input" ]; then
             conn="$CORE_CONN"
@@ -1692,7 +1836,7 @@ configure_client() {
         
         # [7/15] MTU
         echo -en "${YELLOW}[7/15] MTU [100-9000, 0=skip] (core default ${CORE_MTU:-unset}): ${NC}"
-        read -r mtu_input
+        read -r mtu_input || return 0
         local mtu=""
         if [ -z "$mtu_input" ]; then
             mtu="$CORE_MTU"
@@ -1718,7 +1862,7 @@ configure_client() {
         echo ""
         
         local enc_choice
-        read -p "[8/15] Choose encryption [1-11] (default ${CORE_ENC:-2}, aes): " enc_choice
+        read -p "[8/15] Choose encryption [1-11] (default ${CORE_ENC:-2}, aes): " enc_choice || return 0
         enc_choice="${enc_choice:-2}"
         
         local block
@@ -1728,7 +1872,7 @@ configure_client() {
         
          # [9/15] pcap sockbuf
         echo -en "${YELLOW}[9/15] pcap sockbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r pcap_input
+        read -r pcap_input || return 0
         local pcap_sockbuf=""
         
         if [ -n "$pcap_input" ] && [ "$pcap_input" != "0" ]; then
@@ -1745,7 +1889,7 @@ configure_client() {
         
         # [10/15] transport tcpbuf
         echo -en "${YELLOW}[10/15] transport tcpbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r tcpbuf_input
+        read -r tcpbuf_input || return 0
         local transport_tcpbuf=""
         
         if [ -n "$tcpbuf_input" ] && [ "$tcpbuf_input" != "0" ]; then
@@ -1762,7 +1906,7 @@ configure_client() {
         
         # [11/15] transport udpbuf
         echo -en "${YELLOW}[11/15] transport udpbuf [Enter=skip, 0=skip]: ${NC}"
-        read -r udpbuf_input
+        read -r udpbuf_input || return 0
         local transport_udpbuf=""
         
         if [ -n "$udpbuf_input" ] && [ "$udpbuf_input" != "0" ]; then
@@ -1785,11 +1929,11 @@ configure_client() {
         echo ""
         
         local traffic_type
-        read -p "[12/15] Choose traffic type [1-2] (default 1): " traffic_type
+        read -p "[12/15] Choose traffic type [1-2] (default 1): " traffic_type || return 0
         traffic_type="${traffic_type:-1}"
         
         local forward_entries=()
-        local socks5_entries=()
+        local -a firewall_rules=()
         local display_ports=""
         local SOCKS5_PORT=""
         local SOCKS5_USER=""
@@ -1801,7 +1945,7 @@ configure_client() {
                 echo -e "────────────────────────────────────────────────────────────────"
                 
                 echo -en "${YELLOW}[13/15] Forward Ports (comma separated) [default $DEFAULT_V2RAY_PORTS]: ${NC}"
-                read -r forward_ports
+                read -r forward_ports || return 0
                 forward_ports=$(clean_port_list "${forward_ports:-$DEFAULT_V2RAY_PORTS}")
                 [ -z "$forward_ports" ] && { print_error "No valid ports"; continue; }
                 echo -e "[13/15] Forward Ports : ${CYAN}$forward_ports${NC}"
@@ -1817,30 +1961,30 @@ configure_client() {
                 for p in "${PORTS[@]}"; do
                     p=$(echo "$p" | tr -d '[:space:]')
                     echo -en "${YELLOW}Port $p → protocol [1-3] : ${NC}"
-                    read -r proto_choice
+                    read -r proto_choice || return 0
                     proto_choice="${proto_choice:-1}"
                     
                     case $proto_choice in
                         1)
-                            forward_entries+=("  - listen: \"0.0.0.0:$p\"\n    target: \"127.0.0.1:$p\"\n    protocol: \"tcp\"")
+                            forward_entries+=("$(render_forward_yaml "$p" tcp)")
                             display_ports+=" $p (TCP)"
-                            configure_iptables "$p" "tcp"
+                            firewall_rules+=("$p:tcp:tunnel")
                             ;;
                         2)
-                            forward_entries+=("  - listen: \"0.0.0.0:$p\"\n    target: \"127.0.0.1:$p\"\n    protocol: \"udp\"")
+                            forward_entries+=("$(render_forward_yaml "$p" udp)")
                             display_ports+=" $p (UDP)"
-                            configure_iptables "$p" "udp"
+                            firewall_rules+=("$p:udp:tunnel")
                             ;;
                         3)
-                            forward_entries+=("  - listen: \"0.0.0.0:$p\"\n    target: \"127.0.0.1:$p\"\n    protocol: \"tcp\"")
-                            forward_entries+=("  - listen: \"0.0.0.0:$p\"\n    target: \"127.0.0.1:$p\"\n    protocol: \"udp\"")
+                            forward_entries+=("$(render_forward_yaml "$p" tcp)")
+                            forward_entries+=("$(render_forward_yaml "$p" udp)")
                             display_ports+=" $p (TCP+UDP)"
-                            configure_iptables "$p" "both"
+                            firewall_rules+=("$p:both:tunnel")
                             ;;
                         *)
-                            forward_entries+=("  - listen: \"0.0.0.0:$p\"\n    target: \"127.0.0.1:$p\"\n    protocol: \"tcp\"")
+                            forward_entries+=("$(render_forward_yaml "$p" tcp)")
                             display_ports+=" $p (TCP)"
-                            configure_iptables "$p" "tcp"
+                            firewall_rules+=("$p:tcp:tunnel")
                             ;;
                     esac
                 done
@@ -1852,24 +1996,28 @@ configure_client() {
                 echo -e "────────────────────────────────────────────────────────────────"
                 
                 echo -en "${YELLOW}[13/15] SOCKS5 Proxy Port (default $DEFAULT_SOCKS5_PORT): ${NC}"
-                read -r socks_port
+                read -r socks_port || return 0
                 socks_port="${socks_port:-$DEFAULT_SOCKS5_PORT}"
                 validate_port "$socks_port" || { print_error "Invalid port"; continue; }
                 echo -e "[13/15] SOCKS5 Port : ${CYAN}$socks_port${NC}"
                 
-                check_port_conflict "$socks_port" || { pause "Press Enter to retry..."; continue; }
-                configure_iptables "$socks_port" "tcp" "local"
+                if [[ $overwrite == no ]] && ! check_port_conflict "$socks_port"; then
+                    pause "Press Enter to retry..."
+                    continue
+                fi
+                firewall_rules+=("$socks_port:tcp:local")
                 
                 echo -e "\n${CYAN}SOCKS5 Authentication (Optional)${NC}"
                 echo -e "────────────────────────────────────────────────────────────────"
                 echo -e "${YELLOW}Leave empty for no authentication${NC}"
                 
                 echo -en "${YELLOW}SOCKS5 Username: ${NC}"
-                read -r socks_user
+                read -r socks_user || return 0
                 
                 if [ -n "$socks_user" ]; then
                     echo -en "${YELLOW}SOCKS5 Password: ${NC}"
-                    read -r socks_pass
+                    read -rs socks_pass || return 0
+                    printf '\n'
                     
                     if [ -z "$socks_pass" ]; then
                         print_error "Password required if username is set"
@@ -1879,10 +2027,8 @@ configure_client() {
                     echo -e "Authentication: ${GREEN}Enabled${NC}"
                     SOCKS5_USER="$socks_user"
                     SOCKS5_PASS="$socks_pass"
-                    socks5_entries+=("  - listen: \"127.0.0.1:$socks_port\"\n    username: \"$socks_user\"\n    password: \"$socks_pass\"")
                 else
                     echo -e "Authentication: ${YELLOW}Disabled${NC}"
-                    socks5_entries+=("  - listen: \"127.0.0.1:$socks_port\"")
                 fi
                 
                 SOCKS5_PORT="$socks_port"
@@ -1914,78 +2060,21 @@ configure_client() {
             install_paqet || continue
         fi
         
-        mkdir -p "$CONFIG_DIR"
-        
-        # Build client config with proper indentation
-        {
-            echo "# Paqet Client Configuration"
-            echo "role: \"client\""
-            echo "log:"
-            echo "  level: \"error\""
-            
-            if [ ${#forward_entries[@]} -gt 0 ]; then
-                echo "forward:"
-                for entry in "${forward_entries[@]}"; do
-                    echo -e "$entry"
-                done
-            fi
-            
-            if [ ${#socks5_entries[@]} -gt 0 ]; then
-                echo "socks5:"
-                for entry in "${socks5_entries[@]}"; do
-                    echo -e "$entry"
-                done
-            fi
-            
-            echo "network:"
-            echo "  interface: \"$NETWORK_INTERFACE\""
-            echo "  ipv4:"
-            echo "    addr: \"$LOCAL_IP:0\""
-            echo "    router_mac: \"$GATEWAY_MAC\""
-            echo "  tcp:"
-            echo "    local_flag: [\"PA\"]"
-            echo "    remote_flag: [\"PA\"]"
-            
-            if [[ -n "$pcap_sockbuf" ]]; then
-                echo "  pcap:"
-                echo "    sockbuf: $pcap_sockbuf"
-            fi
-            
-            echo "server:"
-            echo "  addr: \"$server_ip:$server_port\""
-            echo "transport:"
-            echo "  protocol: \"kcp\""
-            
-            [[ -n "$conn" ]] && echo "  conn: $conn"
-            [[ -n "$transport_tcpbuf" ]] && echo "  tcpbuf: $transport_tcpbuf"
-            [[ -n "$transport_udpbuf" ]] && echo "  udpbuf: $transport_udpbuf"
-            
-            echo "  kcp:"
-            echo "    key: \"$secret_key\""
-            
-            if [ "$mode_name" = "manual" ] && [ -n "$kcp_fragment" ]; then
-                echo "    mode: \"manual\""
-                echo "    block: \"$block\""
-                [[ -n "$mtu" ]] && echo "    mtu: $mtu"
-                while IFS= read -r line; do
-                    if [[ -n "$line" ]] && ! echo "$line" | grep -q "mode:"; then
-                        echo "    $line"
-                    fi
-                done <<< "$kcp_fragment"
-            else
-                echo "    mode: \"$mode_name\""
-                echo "    block: \"$block\""
-                [[ -n "$mtu" ]] && echo "    mtu: $mtu"
-            fi
-        } > "$CONFIG_DIR/${config_name}.yaml"
-        
-        echo -e "[+] Configuration saved : ${CYAN}$CONFIG_DIR/${config_name}.yaml${NC}"
-        
-        create_systemd_service "$config_name"
-        local svc="paqet-${config_name}"
-        systemctl enable "$svc" --now >/dev/null 2>&1
-        
-        if systemctl is-active --quiet "$svc"; then
+        local svc="paqet-${config_name}.service" routes rule rule_port rule_protocol rule_scope
+        if [[ $traffic_type == 1 ]]; then
+            printf -v routes '%s\n' forward: "${forward_entries[@]}"
+            routes=${routes%$'\n'}
+        else
+            routes=$(render_socks_yaml "$SOCKS5_PORT" "$SOCKS5_USER" "$SOCKS5_PASS") || continue
+        fi
+        if provision_cli_tunnel "$CONFIG_DIR" "$SERVICE_DIR" "$BIN_DIR/paqet" "$config_name" "$expected" \
+            render_cli_tunnel_yaml client "$server_ip:$server_port" "$LOCAL_IP:0" "$NETWORK_INTERFACE" "$GATEWAY_MAC" "$pcap_sockbuf" "$routes" \
+            "$conn" "$transport_tcpbuf" "$transport_udpbuf" "$secret_key" "$mode_name" "$block" "$mtu" "$kcp_fragment"; then
+            for rule in "${firewall_rules[@]}"; do
+                IFS=: read -r rule_port rule_protocol rule_scope <<< "$rule"
+                configure_iptables "$rule_port" "$rule_protocol" "$rule_scope" ||
+                    print_warning "Tunnel is active, but firewall setup failed for port $rule_port."
+            done
             print_success "Client started successfully"
             echo -e "\n${GREEN}╔══════════════════════════════════════════════════════════════╗${NC}"
             echo -e "${GREEN}║ Client Ready                                                   ║${NC}"
@@ -1998,7 +2087,7 @@ configure_client() {
             
             if [ "$traffic_type" = "1" ] && [ ${#forward_entries[@]} -gt 0 ]; then
                 printf "│ %-16s : %-42s │\n" "Forward Ports" "${display_ports# }"
-            elif [ "$traffic_type" = "2" ] && [ ${#socks5_entries[@]} -gt 0 ]; then
+            elif [ "$traffic_type" = "2" ] && [[ -n $SOCKS5_PORT ]]; then
                 printf "│ %-16s : %-42s │\n" "SOCKS5 Port" "$SOCKS5_PORT"
                 if [ -n "$SOCKS5_USER" ]; then
                     printf "│ %-16s : %-42s │\n" "SOCKS5 User" "$SOCKS5_USER"
@@ -2027,7 +2116,7 @@ configure_client() {
             echo -e " 3. Type ${YELLOW}exit${NC} to exit"
             echo ""
             
-            read -p "Your choice [Enter/menu/exit]: " post_choice
+            read -p "Your choice [Enter/menu/exit]: " post_choice || return 0
             
             case "${post_choice,,}" in
                 ""|enter)
@@ -2415,7 +2504,7 @@ check_dependencies() {
     local os
     os=$(detect_os)
     
-    local common_deps=("curl" "wget" "iptables" "lsof")
+    local common_deps=("curl" "wget" "iptables" "lsof" "python3")
     
     case $os in
         ubuntu|debian)
@@ -2434,6 +2523,10 @@ check_dependencies() {
         fi
     done
     
+    if command -v python3 >/dev/null && ! python3 -c 'import yaml' 2>/dev/null; then
+        missing_deps+=("PyYAML")
+    fi
+
     if [ ${#missing_deps[@]} -eq 0 ]; then
         return 0
     else
@@ -2457,7 +2550,7 @@ install_dependencies() {
             apt update -qq >/dev/null 2>&1 || true
             
             print_info "Installing base packages..."
-            apt install -y curl wget libpcap-dev iptables lsof iproute2 cron dnsutils >/dev/null 2>&1 || {
+            apt install -y curl wget libpcap-dev iptables lsof iproute2 cron dnsutils python3 python3-yaml >/dev/null 2>&1 || {
                 print_warning "Some base packages may have failed to install"
             }
             
@@ -2467,7 +2560,7 @@ install_dependencies() {
             
         centos|rhel|fedora|rocky|almalinux)
             print_info "Installing base packages..."
-            yum install -y curl wget libpcap-devel iptables lsof iproute cronie bind-utils >/dev/null 2>&1 || {
+            yum install -y curl wget libpcap-devel iptables lsof iproute cronie bind-utils python3 python3-pyyaml >/dev/null 2>&1 || {
                 print_warning "Some base packages may have failed to install"
             }
             
@@ -2636,16 +2729,16 @@ install_paqet() {
             fi
             ;;
         4)
-            if ! select_github_release "$MANAGER_GITHUB_REPO" "Select Optimized Core Version (behzadea12)"; then
+            if ! select_github_release "$OPTIMIZED_CORE_REPO" "Select Optimized Core Version (behzadea12)"; then
                 return 0
             fi
             local selected_version="$SELECTED_VERSION"
             local download_url
-            download_url=$(get_release_asset_url "$MANAGER_GITHUB_REPO" "$selected_version" "$arch_name")
+            download_url=$(get_release_asset_url "$OPTIMIZED_CORE_REPO" "$selected_version" "$arch_name")
             if [ -z "$download_url" ]; then
                 # fallback constructed name
                 local expected_file="paqet-linux-${arch_name}-${selected_version}.tar.gz"
-                download_url="https://github.com/${MANAGER_GITHUB_REPO}/releases/download/${selected_version}/${expected_file}"
+                download_url="https://github.com/${OPTIMIZED_CORE_REPO}/releases/download/${selected_version}/${expected_file}"
             fi
             print_info "Downloading optimized version $selected_version for $os/$arch_name..."
             if ! curl -fsSL "$download_url" -o "/tmp/paqet.tar.gz" 2>/dev/null; then
@@ -2851,153 +2944,120 @@ install_paqet() {
     return 0
 }
 
-# Install manager script from the file that is actually running.
-# GitHub main is still 7.0 and must not replace this build.
+manager_version() {
+    awk -F '"' '/^(readonly )?SCRIPT_VERSION="[0-9]+([.][0-9]+)+"[[:space:]]*$/ { print $2; exit }' "$1"
+}
+
+publish_manager() (
+    local source=$1 destination=$2 backup_dir=$3
+    local pending backup version
+    if [[ ! -s $source ]] || ! bash -n -- "$source" || ! version=$(manager_version "$source") || [[ -z $version ]]; then
+        print_error 'The manager script did not pass validation.'
+        return 1
+    fi
+
+    mkdir -p -- "${destination%/*}" || return
+    exec 8>"$destination.lock" || return
+    flock -n 8 || { print_error 'Another manager installation is in progress.'; return 1; }
+    if [[ -f $destination ]] && cmp -s -- "$source" "$destination"; then
+        chmod 0755 -- "$destination"
+        return
+    fi
+
+    pending=$(mktemp "${destination%/*}/.paqet-manager.XXXXXX") || return
+    trap 'rm -f -- "$pending"' EXIT
+    install -m 0755 -- "$source" "$pending" || return
+    if [[ -f $destination ]]; then
+        install -d -m 0700 -- "$backup_dir" || return
+        backup=$(mktemp "$backup_dir/paqet-manager.backup-$(date +%Y%m%d-%H%M%S).XXXXXX") || return
+        install -m 0600 -- "$destination" "$backup" || { rm -f -- "$backup"; return 1; }
+    fi
+    mv -fT -- "$pending" "$destination" || return
+    print_success "Paqet Manager $version installed."
+    if [[ -n ${backup:-} ]]; then
+        printf 'Previous manager saved at %s\n' "$backup"
+    fi
+)
+
+download_manager() (
+    local version=$1 staged
+    staged=$(mktemp) || return
+    trap 'rm -f -- "$staged"' EXIT
+    if ! curl --fail --silent --show-error --location --retry 2 \
+        --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 2097152 \
+        --output "$staged" -- "${MANAGER_VERSIONS[$version]}"; then
+        print_error "Unable to download manager version $version."
+        return 1
+    fi
+    if [[ $version != latest && $(manager_version "$staged") != "$version" ]]; then
+        print_error "The downloaded script does not identify itself as version $version."
+        return 1
+    fi
+    publish_manager "$staged" "$MANAGER_PATH" "$BACKUP_DIR"
+)
+
+ensure_manager_command() {
+    local source
+    source=$(readlink -f -- "$0") || return
+    if [[ ! -f $source ]]; then
+        print_info 'Download the script to a file to install the paqet-manager command.'
+        return 1
+    fi
+    publish_manager "$source" "$MANAGER_PATH" "$BACKUP_DIR"
+}
+
 install_manager_script() {
     clear
     show_banner
-    print_step "Installing Paqet Manager script...\n"
-    ensure_manager_command
-    print_success "Paqet Manager installed to $MANAGER_PATH"
-    echo -e "\n${GREEN}Run the menu with:${NC} ${CYAN}paqet-manager${NC}"
+    if ensure_manager_command; then
+        printf 'Run the menu with paqet-manager.\n'
+    else
+        print_warning 'The current script could not be installed as a command.'
+    fi
     pause
-    return 0
 }
 
-ensure_manager_command() {
-    local src
-    src=$(readlink -f "$0" 2>/dev/null || echo "$0")
-    mkdir -p "$(dirname "$MANAGER_PATH")"
-    if [ ! -f "$src" ]; then
-        print_warning "Could not locate this script to install the command"
-        return 1
-    fi
-    if [ "$src" != "$MANAGER_PATH" ]; then
-        cp "$src" "$MANAGER_PATH"
-    fi
-    chmod +x "$MANAGER_PATH"
-}
-
-# Update manager script
 update_manager_script() {
-    clear
-    show_banner
-    print_step "Updating Paqet Manager script...\n"
-    
-    if [ ! -f "$MANAGER_PATH" ]; then
-        print_warning "Manager script not found at $MANAGER_PATH"
-        read -p "Install it now? (y/N): " install_now
-        if [[ "$install_now" =~ ^[Yy]$ ]]; then
-            install_manager_script
-        fi
-        return
-    fi
-    
-    mkdir -p "$BACKUP_DIR"
-    local backup_path="${BACKUP_DIR}/paqet-manager.backup-$(date +%Y%m%d-%H%M%S)"
-    cp "$MANAGER_PATH" "$backup_path"
-    print_info "Backup created at $backup_path"
-    
-    local manager_url="https://raw.githubusercontent.com/${MANAGER_GITHUB_REPO}/main/paqet-manager.sh"
-    
-    print_warning "This downloads main/paqet-manager.sh. Older 7.0 is paqet-manager7-0.sh in Switch version."
-    print_info "Updating replaces the local manager. A backup is kept."
-    read -p "Download and replace anyway? (y/N): " confirm_update
-    if [[ ! "$confirm_update" =~ ^[Yy]$ ]]; then
-        print_info "Update cancelled"
-        pause
+    local reply result=0
+    read -r -p "Download the current manager from $MANAGER_REPO and replace the installed command? (y/N): " reply ||
         return 0
-    fi
-    
-    print_info "Downloading latest version..."
-    
-    if curl -fsSL "$manager_url" -o "$MANAGER_PATH" 2>/dev/null; then
-        chmod +x "$MANAGER_PATH"
-        print_success "✅ Paqet Manager updated successfully!"
-        echo -e "\n${GREEN}Manager updated to latest version${NC}"
-        echo -e "${YELLOW}Backup saved at:${NC} $backup_path"
-        
-        local new_version
-        new_version=$(grep "SCRIPT_VERSION=" "$MANAGER_PATH" | head -1 | cut -d'"' -f2)
-        [ -n "$new_version" ] && echo -e "${CYAN}New version:${NC} $new_version"
-    else
-        print_error "Failed to download manager script"
-        mv "$backup_path" "$MANAGER_PATH" 2>/dev/null
+    if [[ $reply =~ ^[Yy]$ ]]; then
+        download_manager latest || result=$?
         pause
-        return 1
+        return "$result"
     fi
-    
-    pause
-    return 0
 }
 
-# Switch manager version
 switch_manager_version() {
+    local choice version current index label result=0
+    local -a versions=()
+    mapfile -t versions < <(printf '%s\n' "${!MANAGER_VERSIONS[@]}" | sort -rV)
+    current=
+    if [[ -f $MANAGER_PATH ]]; then
+        current=$(manager_version "$MANAGER_PATH")
+    fi
+
     clear
     show_banner
-    print_step "Switch Paqet Manager Version\n"
-    
-    echo -e "${YELLOW}Available versions:${NC}"
-    echo -e "────────────────────────────────────────────────────────────────"
-    
-    local sorted_versions=()
-    while IFS= read -r line; do
-        sorted_versions+=("$line")
-    done < <(for v in "${!MANAGER_VERSIONS[@]}"; do echo "$v"; done | sort -rV)
-    
-    local i=1
-    declare -A version_map
-    
-    local current_version=""
-    [ -f "$MANAGER_PATH" ] && current_version=$(grep "SCRIPT_VERSION=" "$MANAGER_PATH" 2>/dev/null | head -1 | cut -d'"' -f2)
-    
-    for version in "${sorted_versions[@]}"; do
-        if [ "$version" = "$current_version" ]; then
-            printf " %2d. ${CYAN}%s${NC} ${GREEN}(current)${NC}\n" "$i" "$version"
-        else
-            printf " %2d. ${CYAN}%s${NC}\n" "$i" "$version"
+    for index in "${!versions[@]}"; do
+        version=${versions[index]}
+        label=
+        if [[ $version == "$current" ]]; then
+            label=' (current)'
         fi
-        version_map[$i]="$version"
-        ((i++))
+        printf ' %d. %s%s\n' "$((index + 1))" "$version" "$label"
     done
-    
-    echo -e "\n 0) ${YELLOW}↩️ Back${NC}\n"
-    
-    read -p "Select version [0-$((i-1))]: " version_choice
-    
-    [ "$version_choice" = "0" ] && return 0
-    
-    if ! [[ "$version_choice" =~ ^[0-9]+$ ]] || (( version_choice < 1 || version_choice >= i )); then
-        print_error "Invalid selection"
+    printf ' 0. Back\n'
+    read -r -p 'Select manager version: ' choice || return 0
+    [[ $choice != 0 ]] || return 0
+    if ! [[ $choice =~ ^[1-9][0-9]?$ ]] || ((choice > ${#versions[@]})); then
+        print_error 'Invalid selection.'
         pause
         return 1
     fi
-    
-    local selected_version="${version_map[$version_choice]}"
-    local selected_url="${MANAGER_VERSIONS[$selected_version]}"
-    
-    print_info "Switching to version $selected_version..."
-    
-    if [ -f "$MANAGER_PATH" ]; then
-        mkdir -p "$BACKUP_DIR"
-        local backup_path="${BACKUP_DIR}/paqet-manager.backup-$(date +%Y%m%d-%H%M%S)"
-        cp "$MANAGER_PATH" "$backup_path"
-        print_info "Backup created at $backup_path"
-    fi
-    
-    if curl -fsSL "$selected_url" -o "$MANAGER_PATH" 2>/dev/null; then
-        chmod +x "$MANAGER_PATH"
-        print_success "✅ Switched to version $selected_version"
-        echo -e "\n${GREEN}Manager version changed successfully!${NC}"
-        echo -e "${YELLOW}Backup saved at:${NC} $backup_path"
-    else
-        print_error "Failed to download version $selected_version"
-        pause
-        return 1
-    fi
-    
+    download_manager "${versions[choice - 1]}" || result=$?
     pause
-    return 0
+    return "$result"
 }
 
 # Uninstall manager script
@@ -3605,8 +3665,7 @@ manage_all_services() {
         echo -e "${GREEN}╚══════════════════════════════════════════════════════════════╝${NC}\n"
         
         local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
+        mapfile -t services < <(list_paqet_units)
         
         if [[ ${#services[@]} -eq 0 ]]; then
             echo -e "${YELLOW}No Paqet services found.${NC}\n"
@@ -3621,7 +3680,7 @@ manage_all_services() {
             local service_name="${svc%.service}"
             local display_name="${service_name#paqet-}"
             local status
-            status=$(systemctl is-active "$svc" 2>/dev/null || echo "unknown")
+            status=$(systemctl is-active "$svc" 2>/dev/null) || status=${status:-unknown}
             
             local status_color=""
             case "$status" in
@@ -3676,7 +3735,8 @@ manage_all_services() {
         echo -e " ${GREEN}[0]${NC} ↩️ Back to Main Menu"
         echo ""
         
-        read -p "Choose option [0-17]: " mgmt_choice
+        local mgmt_choice
+        read -r -p "Choose option [0-17]: " mgmt_choice || return
         
         case $mgmt_choice in
             1) apply_connection_protection ;;
@@ -3686,9 +3746,9 @@ manage_all_services() {
             5) view_nat_rules ;;
             6) remove_nat_forward_by_dest ;;
             7) flush_nat_rules ;;
-            8) start_all_services "${services[@]}" ;;
-            9) stop_all_services "${services[@]}" ;;
-            10) restart_all_services "${services[@]}" ;;
+            8) change_service_states start "${services[@]}"; pause ;;
+            9) change_service_states stop "${services[@]}"; pause ;;
+            10) change_service_states restart "${services[@]}" ;;
             11) live_log_all_services "${services[@]}" ;;
             12) test_mtu ;;
             13) change_mode_all_services ;;
@@ -3706,260 +3766,436 @@ manage_all_services() {
 # BULK CONFIGURATION FUNCTIONS
 # ================================================
 
-start_all_services() {
-    local services=("$@")
-    echo -e "\n${YELLOW}Starting all Paqet services...${NC}"
-    
-    local success_count=0
-    local fail_count=0
-    
-    for svc in "${services[@]}"; do
-        local service_name="${svc%.service}"
-        local display_name="${service_name#paqet-}"
-        
-        echo -n " Starting $display_name... "
-        
-        if systemctl start "$svc" >/dev/null 2>&1; then
-            sleep 1
-            if systemctl is-active --quiet "$svc" 2>/dev/null; then
-                echo -e "${GREEN}✅ SUCCESS${NC}"
-                ((success_count++))
-            else
-                echo -e "${RED}❌ FAILED (not running)${NC}"
-                ((fail_count++))
-            fi
+change_service_states() {
+    local action=$1
+    shift
+    local service name status
+    local succeeded=0 failed=0
+    printf '\n%s all Paqet services...\n' "${action^}"
+
+    for service in "$@"; do
+        name=${service#paqet-}
+        name=${name%.service}
+        printf ' %s %s... ' "${action^}" "$name"
+        if ! systemctl "$action" "$service" >/dev/null 2>&1; then
+            print_error 'systemctl failed'
+            ((failed += 1))
+            continue
+        fi
+
+        sleep 1
+        status=$(systemctl is-active "$service" 2>/dev/null) || status=${status:-unknown}
+        if [[ $action == stop && ( $status == inactive || $status == failed ) ]] ||
+           [[ $action != stop && $status == active ]]; then
+            print_success "$status"
+            ((succeeded += 1))
         else
-            echo -e "${RED}❌ FAILED${NC}"
-            ((fail_count++))
+            print_error "Unexpected service status: $status"
+            ((failed += 1))
         fi
     done
-    
-    echo -e "\n${CYAN}Results:${NC}"
-    echo -e " ${GREEN}✅ Success:${NC} $success_count service(s)"
-    echo -e " ${RED}❌ Failed:${NC} $fail_count service(s)"
-    pause
+
+    printf '\nSucceeded: %d     Failed: %d\n' "$succeeded" "$failed"
+    ((failed == 0))
 }
 
-stop_all_services() {
-    local services=("$@")
-    echo -e "\n${YELLOW}Stopping all Paqet services...${NC}"
-    
-    local success_count=0
-    local fail_count=0
-    
-    for svc in "${services[@]}"; do
-        local service_name="${svc%.service}"
-        local display_name="${service_name#paqet-}"
-        
-        echo -n " Stopping $display_name... "
-        
-        if systemctl stop "$svc" >/dev/null 2>&1; then
-            sleep 1
-            if ! systemctl is-active --quiet "$svc" 2>/dev/null; then
-                echo -e "${GREEN}✅ SUCCESS${NC}"
-                ((success_count++))
-            else
-                echo -e "${RED}❌ FAILED (still running)${NC}"
-                ((fail_count++))
-            fi
-        else
-            echo -e "${RED}❌ FAILED${NC}"
-            ((fail_count++))
+# Keep this editor embedded so the CLI still works from a single downloaded file.
+kcp_config() {
+    if ! command -v python3 >/dev/null; then
+        print_error 'Install Python 3 using the dependency menu before using the KCP configuration tool.' >&2
+        return 1
+    fi
+    python3 - "$@" <<'PY'
+import ipaddress
+import os
+import re
+import stat
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from fcntl import LOCK_EX, LOCK_NB, flock
+from pathlib import Path
+
+try:
+    import yaml
+    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+except ImportError:
+    sys.exit("Install PyYAML using the dependency menu before using the KCP configuration tool.")
+
+MAX_CONFIG_SIZE = 256 * 1024
+STRING_TAG = "tag:yaml.org,2002:str"
+
+
+def mapping_entry(node, key):
+    if not isinstance(node, MappingNode):
+        raise ValueError("{} must be inside a YAML mapping".format(key))
+    matches = [
+        value
+        for name, value in node.value
+        if isinstance(name, ScalarNode) and name.tag == STRING_TAG and name.value == key
+    ]
+    if len(matches) > 1:
+        raise ValueError("duplicate YAML field: {}".format(key))
+    return matches[0] if matches else None
+
+
+def insert_entry(text, node, key, value):
+    if node.flow_style:
+        if node.value:
+            position = node.value[0][0].start_mark.index
+            value = "{}: {}, ".format(key, value)
+        else:
+            position = node.end_mark.index - 1
+            value = "{}: {}".format(key, value)
+    else:
+        first = node.value[0][0].start_mark
+        position = first.index
+        newline = "\r\n" if "\r\n" in text else "\n"
+        value = "{}: {}{}{}".format(key, value, newline, " " * first.column)
+    return text[:position] + value + text[position:]
+
+
+def shared_nodes(root):
+    seen = set()
+    shared = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        identity = id(node)
+        if identity in seen:
+            shared.add(identity)
+            continue
+        seen.add(identity)
+        if isinstance(node, MappingNode):
+            for key, value in node.value:
+                pending.extend((key, value))
+        elif isinstance(node, SequenceNode):
+            pending.extend(node.value)
+    return shared
+
+
+def update_yaml(text, field, value):
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    transport = mapping_entry(root, "transport")
+    protocol = mapping_entry(transport, "protocol")
+    if protocol is not None and (not isinstance(protocol, ScalarNode) or protocol.value != "kcp"):
+        raise ValueError("transport protocol is not KCP")
+
+    shared = shared_nodes(root)
+    if id(root) in shared or id(transport) in shared:
+        raise ValueError("transport is shared through a YAML alias")
+    if field == "conn":
+        parent = transport
+    else:
+        parent = mapping_entry(transport, "kcp")
+        if parent is None:
+            return insert_entry(text, transport, "kcp", "{{{}: {}}}".format(field, value))
+        if id(parent) in shared:
+            raise ValueError("KCP settings are shared through a YAML alias")
+
+    current = mapping_entry(parent, field)
+    if current is None:
+        return insert_entry(text, parent, field, value)
+    if id(current) in shared:
+        raise ValueError("KCP field is shared through a YAML alias")
+    if not isinstance(current, ScalarNode) or current.start_mark.line != current.end_mark.line:
+        raise ValueError("KCP field must be a single-line scalar")
+    return text[:current.start_mark.index] + value + text[current.end_mark.index:]
+
+
+def file_signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def read_config(path):
+    descriptor = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as source:
+        original = os.fstat(source.fileno())
+        if not stat.S_ISREG(original.st_mode):
+            raise ValueError("configuration is not a regular file")
+        contents = source.read(MAX_CONFIG_SIZE + 1)
+    if len(contents) > MAX_CONFIG_SIZE:
+        raise ValueError("configuration exceeds 256 KiB")
+
+    return contents.decode("utf-8"), original
+
+
+def backup_config(path, original):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix=path.name + ".backup-" + stamp + "-",
+                                     delete=False) as output:
+        try:
+            output.write(original.encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+            return output.name
+        except OSError:
+            os.unlink(output.name)
+            raise
+
+
+@contextmanager
+def config_lock(directory):
+    lock = os.open(str(directory / ".write.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(lock).st_mode):
+            raise ValueError("configuration lock path is not a regular file")
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("another configuration change is in progress")
+        yield
+    finally:
+        os.close(lock)
+
+
+def change_file(path, field, value, peer=None):
+    text, original = read_config(path)
+    settings = yaml.safe_load(text)
+    if not isinstance(settings, dict) or not isinstance(settings.get("transport"), dict):
+        raise ValueError("transport must be a YAML mapping")
+    if settings["transport"].get("protocol", "kcp") != "kcp":
+        raise ValueError("transport protocol is not KCP")
+    if peer is not None and not uses_peer(settings, peer):
+        raise ValueError("the client's remote endpoint changed during selection")
+    updated = update_yaml(text, field, value)
+    settings = yaml.safe_load(updated)["transport"]
+    actual = settings[field] if field == "conn" else settings["kcp"][field]
+    if actual != yaml.safe_load(value):
+        raise ValueError("updated field could not be verified")
+    if updated == text:
+        return False
+
+    with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix=".paqet-config-", delete=False) as output:
+        temporary = output.name
+        try:
+            if (original.st_uid, original.st_gid) != (os.geteuid(), os.getegid()):
+                os.fchown(output.fileno(), original.st_uid, original.st_gid)
+            os.fchmod(output.fileno(), stat.S_IMODE(original.st_mode))
+            output.write(updated.encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+            if file_signature(path.lstat()) != file_signature(original):
+                raise ValueError("configuration changed during edit; retry the operation")
+            back_up = backup_config(path, text) if peer is not None else None
+            if file_signature(path.lstat()) != file_signature(original):
+                raise ValueError("configuration changed during edit; retry the operation")
+            os.replace(temporary, str(path))
+            if back_up:
+                print("Backup: {}".format(back_up), file=sys.stderr)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    return True
+
+
+def uses_peer(config, target):
+    if not isinstance(config, dict) or config.get("role", "client") != "client":
+        return False
+    remote = config.get("server")
+    if not isinstance(remote, dict) or not isinstance(remote.get("addr"), str):
+        return False
+    host, delimiter, _ = remote["addr"].rpartition(":")
+    try:
+        return bool(delimiter) and ipaddress.IPv4Address(host) == target
+    except ValueError:
+        return False
+
+
+def client_for_peer(target, paths):
+    matching = []
+    for path in paths:
+        try:
+            text, _ = read_config(path)
+            if uses_peer(yaml.safe_load(text), target):
+                matching.append(path)
+        except (OSError, ValueError, RecursionError, yaml.YAMLError):
+            continue
+    if len(matching) != 1:
+        raise ValueError("expected one client configuration for {}; found {}".format(target, len(matching)))
+    return matching[0]
+
+
+def config_summary(path):
+    text, _ = read_config(path)
+    config = yaml.safe_load(text)
+    if not isinstance(config, dict):
+        raise ValueError("configuration must be a YAML mapping")
+
+    def mapping(value):
+        return value if isinstance(value, dict) else {}
+
+    def field(value, pattern, default):
+        value = str(value)
+        return value if re.fullmatch(pattern, value) else default
+
+    transport = mapping(config.get("transport"))
+    kcp = mapping(transport.get("kcp"))
+    return (
+        field(config.get("role"), "server|client", "unknown"),
+        field(kcp.get("mode"), "[a-z][a-z0-9_-]{0,15}", "fast"),
+        field(kcp.get("mtu"), "[0-9]{1,6}", "-"),
+        field(transport.get("conn"), "[0-9]{1,6}", "-"),
+    )
+
+
+def main():
+    arguments = sys.argv[1:]
+    if len(arguments) < 2:
+        sys.exit("A KCP operation and argument are required.")
+    if arguments[0] == "summary":
+        try:
+            print(*config_summary(Path(arguments[1])))
+        except (OSError, ValueError, RecursionError, yaml.YAMLError):
+            return 1
+        return 0
+    null_delimited = arguments[0] == "--null"
+    if null_delimited:
+        arguments.pop(0)
+    field, raw, *files = arguments
+    peer = None
+    if field == "mtu-for-peer":
+        if not files:
+            sys.exit("A client peer address is required.")
+        address, *files = files
+        try:
+            peer = ipaddress.IPv4Address(address)
+            files = [client_for_peer(peer, map(Path, files))]
+        except ValueError as error:
+            sys.exit(str(error))
+        field = "mtu"
+    if field in ("conn", "mtu"):
+        if not re.fullmatch(r"[0-9]{1,4}", raw):
+            sys.exit("Invalid numeric KCP setting.")
+        bounds = {"conn": (1, 32), "mtu": (1000, 1500)}
+        low, high = bounds[field]
+        if not low <= int(raw) <= high:
+            sys.exit("KCP setting outside the supported range.")
+        value = str(int(raw))
+    elif field == "mode" and raw in ("normal", "fast", "fast2", "fast3"):
+        value = '"{}"'.format(raw)
+    elif field == "block" and re.fullmatch(r"[a-z0-9-]{1,24}", raw):
+        value = '"{}"'.format(raw)
+    else:
+        sys.exit("Invalid KCP setting.")
+
+    failed = False
+    for filename in files:
+        path = Path(filename)
+        try:
+            with config_lock(path.parent):
+                changed = change_file(path, field, value, peer=peer)
+            if changed:
+                print(path, end="\0" if null_delimited else "\n")
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as error:
+            detail = "invalid YAML" if isinstance(error, yaml.YAMLError) else str(error)
+            print("{}: {}".format(path.name, detail), file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+sys.exit(main())
+PY
+}
+
+list_paqet_units() {
+    systemctl list-unit-files --type=service --no-legend --no-pager |
+        awk '$1 ~ /^paqet-[A-Za-z0-9_-]+[.]service$/ { print $1 }'
+}
+
+apply_bulk_kcp_setting() {
+    local field=$1 value=$2
+    local -a configs=() changed=() restart_units=()
+    local result_file failed=no file name service reply
+    local -A available=()
+    mapfile -d '' -t configs < <(
+        find "$CONFIG_DIR" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
+    )
+    if ((${#configs[@]} == 0)); then
+        print_warning "No tunnel configurations found in $CONFIG_DIR."
+        pause
+        return
+    fi
+
+    if ! result_file=$(mktemp); then
+        print_error 'Could not create a temporary result file.'
+        pause
+        return 1
+    fi
+    kcp_config --null "$field" "$value" "${configs[@]}" > "$result_file" || failed=yes
+    mapfile -d '' -t changed < "$result_file"
+    rm -f -- "$result_file"
+    for file in "${changed[@]}"; do
+        print_success "Updated ${file##*/}"
+    done
+    printf '\nUpdated %d of %d configurations.\n' "${#changed[@]}" "${#configs[@]}"
+    if [[ $failed == yes ]]; then
+        print_warning 'Some configurations could not be updated. Check the errors above.'
+    fi
+    if ((${#changed[@]} == 0)); then
+        pause
+        return
+    fi
+
+    while IFS= read -r service; do available["$service"]=1; done < <(list_paqet_units)
+    for file in "${changed[@]}"; do
+        name=${file##*/}
+        name=${name%.*}
+        service="paqet-$name.service"
+        if [[ ${available[$service]:-0} == 1 ]]; then
+            restart_units+=("$service")
+            unset 'available[$service]'
         fi
     done
-    
-    echo -e "\n${CYAN}Results:${NC}"
-    echo -e " ${GREEN}✅ Success:${NC} $success_count service(s)"
-    echo -e " ${RED}❌ Failed:${NC} $fail_count service(s)"
+    if ((${#restart_units[@]})) &&
+        read -r -p "Restart the services with updated configurations? (y/N): " reply &&
+        [[ $reply =~ ^[Yy]$ ]]; then
+        change_service_states restart "${restart_units[@]}"
+    fi
     pause
 }
 
 change_mode_all_services() {
-    clear
-    echo -e "\n${YELLOW}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${YELLOW}Change KCP Mode for ALL Services${NC}"
-    echo -e "${YELLOW}══════════════════════════════════════════════════════════════${NC}\n"
-    echo -e "${CYAN}Available KCP Modes:${NC}"
-    echo -e "────────────────────────────────────────────────────────────────"
-    echo -e " ${GREEN}[1]${NC} normal  - Normal speed / Normal latency / Low usage"
-    echo -e " ${GREEN}[2]${NC} fast    - Balanced speed / Low latency / Normal usage"
-    echo -e " ${GREEN}[3]${NC} fast2   - High speed / Lower latency / Medium usage"
-    echo -e " ${GREEN}[4]${NC} fast3   - Max speed / Very low latency / High CPU"
-    echo -e " ${GREEN}[5]${NC} manual  - Advanced settings"
-    echo ""
-    
-    read -p "Select new mode [1-5]: " mode_choice
-    
-    local new_mode=""
-    case $mode_choice in
-        1) new_mode="normal" ;;
-        2) new_mode="fast" ;;
-        3) new_mode="fast2" ;;
-        4) new_mode="fast3" ;;
-        5) 
-            echo -e "\n${YELLOW}Manual mode requires individual configuration.${NC}"
-            echo -e "${YELLOW}Please configure each service separately.${NC}"
-            pause
-            return
-            ;;
-        *) print_error "Invalid choice"; return ;;
+    local choice mode
+    printf '%s\n' '1. normal' '2. fast' '3. fast2' '4. fast3' '5. manual'
+    read -r -p 'Select KCP mode [1-5]: ' choice || return
+    case $choice in
+        1) mode=normal ;;
+        2) mode=fast ;;
+        3) mode=fast2 ;;
+        4) mode=fast3 ;;
+        5) print_info 'Manual mode requires per-tunnel settings.'; pause; return ;;
+        *) print_error 'Invalid choice.'; pause; return ;;
     esac
-    
-    echo -e "\n${YELLOW}Applying mode '$new_mode' to all configurations...${NC}"
-    
-    local configs=()
-    while IFS= read -r -d '' file; do
-        configs+=("$file")
-    done < <(find "$CONFIG_DIR" -name "*.yaml" -type f -print0 2>/dev/null)
-    
-    local modified=0
-    for config in "${configs[@]}"; do
-        local config_name=$(basename "$config" .yaml)
-        
-        if grep -q "mode:" "$config"; then
-            sed -i "s/mode:.*/mode: \"$new_mode\"/" "$config"
-            echo -e " ${GREEN}✓${NC} Updated $config_name"
-            ((modified++))
-        else
-            if grep -q "kcp:" "$config"; then
-                sed -i "/kcp:/a \    mode: \"$new_mode\"" "$config"
-                echo -e " ${GREEN}✓${NC} Added mode to $config_name"
-                ((modified++))
-            fi
-        fi
-    done
-    
-    echo -e "\n${GREEN}✅ Mode set to '$new_mode' on $modified configuration(s)${NC}"
-    
-    read -p "Restart all services to apply changes? (y/N): " restart_choice
-    if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
-        local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
-        restart_all_services "${services[@]}"
-    fi
-    
-    pause
+    apply_bulk_kcp_setting mode "$mode"
 }
 
 change_conn_all_services() {
-    clear
-    echo -e "\n${YELLOW}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${YELLOW}Change Connections Count for ALL Services${NC}"
-    echo -e "${YELLOW}══════════════════════════════════════════════════════════════${NC}\n"
-    
-    echo -e "${CYAN}Current connections per service:${NC}"
-    echo -e "────────────────────────────────────────────────────────────────"
-    
-    local configs=()
-    while IFS= read -r -d '' file; do
-        configs+=("$file")
-        local config_name=$(basename "$file" .yaml)
-        local current_conn=$(grep -E "^[[:space:]]*conn:" "$file" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '"')
-        echo -e " ${config_name}: ${current_conn:-Not set (using default: $DEFAULT_CONNECTIONS)}"
-    done < <(find "$CONFIG_DIR" -name "*.yaml" -type f -print0 2>/dev/null)
-    
-    echo -e "\n${CYAN}Enter new connections value [1-32]:${NC}"
-    read -p "New connections count: " new_conn
-    
-    if ! [[ "$new_conn" =~ ^[1-9][0-9]?$ ]] || [ "$new_conn" -lt 1 ] || [ "$new_conn" -gt 32 ]; then
-        print_error "Invalid value. Must be between 1 and 32"
+    local value
+    read -r -p 'New connections count [1-32]: ' value || return
+    if ! [[ $value =~ ^[1-9][0-9]?$ ]] || ((value > 32)); then
+        print_error 'Enter a value between 1 and 32.'
         pause
         return
     fi
-    
-    echo -e "\n${YELLOW}Applying connections=$new_conn to all configurations...${NC}"
-    
-    local modified=0
-    for config in "${configs[@]}"; do
-        local config_name=$(basename "$config" .yaml)
-        
-        if grep -qE '^[[:space:]]*conn:' "$config"; then
-            sed -i -E "s/^([[:space:]]*)conn:.*/\1conn: $new_conn/" "$config"
-            echo -e " ${GREEN}✓${NC} Updated $config_name"
-            ((modified++))
-        elif grep -q "transport:" "$config"; then
-            sed -i "/transport:/a \  conn: $new_conn" "$config"
-            echo -e " ${GREEN}✓${NC} Added conn to $config_name"
-            ((modified++))
-        fi
-    done
-    
-    echo -e "\n${GREEN}✅ Connections set to $new_conn on $modified configuration(s)${NC}"
-    
-    read -p "Restart all services to apply changes? (y/N): " restart_choice
-    if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
-        local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
-        restart_all_services "${services[@]}"
-    fi
-    
-    pause
+    apply_bulk_kcp_setting conn "$value"
 }
 
 change_block_all_services() {
-    clear
-    echo -e "\n${YELLOW}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${YELLOW}Change Block/Encryption for ALL Services${NC}"
-    echo -e "${YELLOW}══════════════════════════════════════════════════════════════${NC}\n"
-    
-    echo -e "${CYAN}Available Encryption Options:${NC}"
-    echo -e "────────────────────────────────────────────────────────────────"
-    local enc_keys=()
-    while IFS= read -r enc_key; do
-        enc_keys+=("$enc_key")
-        IFS=':' read -r enc_name enc_desc <<< "${ENCRYPTION_OPTIONS[$enc_key]}"
-        echo -e " ${GREEN}[${enc_key}]${NC} ${enc_name} - ${enc_desc}"
+    local choice key label detail
+    while IFS= read -r key; do
+        IFS=: read -r label detail <<< "${ENCRYPTION_OPTIONS[$key]}"
+        printf ' %s. %s — %s\n' "$key" "$label" "$detail"
     done < <(printf '%s\n' "${!ENCRYPTION_OPTIONS[@]}" | sort -n)
-    echo ""
-    
-    local enc_max="${enc_keys[-1]}"
-    read -p "Select encryption [1-${enc_max}]: " enc_choice
-    
-    local new_block=""
-    if [ -n "${ENCRYPTION_OPTIONS[$enc_choice]}" ]; then
-        IFS=':' read -r new_block _ <<< "${ENCRYPTION_OPTIONS[$enc_choice]}"
-    else
-        print_error "Invalid choice"
+    read -r -p 'Select encryption [1-11]: ' choice || return
+    if ! [[ $choice =~ ^([1-9]|10|11)$ ]]; then
+        print_error 'Invalid choice.'
+        pause
         return
     fi
-    
-    echo -e "\n${YELLOW}Applying block='$new_block' to all configurations...${NC}"
-    
-    local configs=()
-    while IFS= read -r -d '' file; do
-        configs+=("$file")
-    done < <(find "$CONFIG_DIR" -name "*.yaml" -type f -print0 2>/dev/null)
-    
-    local modified=0
-    for config in "${configs[@]}"; do
-        local config_name=$(basename "$config" .yaml)
-        
-        if grep -q "block:" "$config"; then
-            sed -i "s/block:.*/block: \"$new_block\"/" "$config"
-            echo -e " ${GREEN}✓${NC} Updated $config_name"
-            ((modified++))
-        else
-            if grep -q "kcp:" "$config"; then
-                sed -i "/kcp:/a \    block: \"$new_block\"" "$config"
-                echo -e " ${GREEN}✓${NC} Added block to $config_name"
-                ((modified++))
-            fi
-        fi
-    done
-    
-    echo -e "\n${GREEN}✅ Block/Encryption set to '$new_block' on $modified configuration(s)${NC}"
-    
-    read -p "Restart all services to apply changes? (y/N): " restart_choice
-    if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
-        local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
-        restart_all_services "${services[@]}"
-    fi
-    
-    pause
+    label=${ENCRYPTION_OPTIONS[$choice]%%:*}
+    apply_bulk_kcp_setting block "$label"
 }
 
 # ================================================
@@ -4119,8 +4355,7 @@ apply_connection_protection() {
     read -p "Restart all Paqet services now? (y/N): " restart_choice
     if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
         local services=()
-        mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                              grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
+        mapfile -t services < <(list_paqet_units)
         
         for svc in "${services[@]}"; do
             systemctl restart "$svc" 2>/dev/null && \
@@ -4190,97 +4425,15 @@ remove_connection_protection() {
 # ================================================
 
 set_global_mtu() {
-    clear
-    echo -e "\n${YELLOW}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${YELLOW}Set Global MTU for ALL Paqet Tunnels${NC}"
-    echo -e "${YELLOW}══════════════════════════════════════════════════════════════${NC}\n"
-    
-    echo -e "${CYAN}MTU Recommendations:${NC}"
-    echo -e " • 1500: Default Ethernet (may be detected/fragmented)"
-    echo -e " • 1400: Good balance for most connections"
-    echo -e " • 1350: Recommended for Iran (avoids fragmentation)"
-    echo -e " • 1300: More stable in restricted networks"
-    echo -e " • 1280: IPv6 minimum MTU (very stable)"
-    echo -e " • 1200: Ultra stable for heavily filtered connections"
-    echo ""
-    
-    local current_mtu=""
-    local configs=()
-    while IFS= read -r -d '' file; do
-        configs+=("$file")
-        # Try to get current MTU from first config
-        if [ -z "$current_mtu" ]; then
-            current_mtu=$(grep "mtu:" "$file" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '"')
+    local value
+    printf '%s\n' 'Typical MTU values are 1200, 1280 and 1350.'
+    while read -r -p 'Enter new MTU [1000-1500]: ' value; do
+        if [[ $value =~ ^[1-9][0-9]{3}$ ]] && ((value >= 1000 && value <= 1500)); then
+            apply_bulk_kcp_setting mtu "$value"
+            return
         fi
-    done < <(find "$CONFIG_DIR" -name "*.yaml" -type f -print0 2>/dev/null)
-    
-    if [[ ${#configs[@]} -eq 0 ]]; then
-        print_warning "No configuration files found in $CONFIG_DIR"
-        pause
-        return
-    fi
-    
-    echo -e "${YELLOW}Current MTU:${NC} ${current_mtu:-Not set (using default)}"
-    echo -e "${YELLOW}Total configs:${NC} ${#configs[@]}\n"
-    
-    local new_mtu=""
-    while true; do
-        read -p "Enter new MTU [1000-1500] (recommend 1280-1350): " input_mtu
-        
-        if [ -z "$input_mtu" ]; then
-            print_error "MTU cannot be empty"
-            continue
-        fi
-        
-        if [[ "$input_mtu" =~ ^[0-9]+$ ]] && [ "$input_mtu" -ge 1000 ] && [ "$input_mtu" -le 1500 ]; then
-            new_mtu="$input_mtu"
-            break
-        else
-            print_error "Invalid MTU. Must be between 1000 and 1500"
-        fi
+        print_error 'Enter a value between 1000 and 1500.'
     done
-    
-    echo -e "\n${YELLOW}Applying MTU $new_mtu to all configurations...${NC}"
-    
-    local modified=0
-    for config in "${configs[@]}"; do
-        local config_name=$(basename "$config" .yaml)
-        
-        # Check if file has mtu setting
-        if grep -q "mtu:" "$config"; then
-            # Update existing mtu
-            sed -i "s/mtu:.*/mtu: $new_mtu/" "$config"
-            echo -e " ${GREEN}✓${NC} Updated $config_name"
-        else
-            # Add mtu under kcp section
-            if grep -q "kcp:" "$config"; then
-                # Find kcp section and add mtu after it with proper indentation
-                sed -i "/kcp:/a\    mtu: $new_mtu" "$config"
-                echo -e " ${GREEN}✓${NC} Added mtu to $config_name"
-            else
-                # No kcp section? Add it at the end
-                echo "" >> "$config"
-                echo "transport:" >> "$config"
-                echo "  kcp:" >> "$config"
-                echo "    mtu: $new_mtu" >> "$config"
-                echo -e " ${YELLOW}⚠${NC} Created kcp section in $config_name"
-            fi
-        fi
-        ((modified++))
-    done
-    
-    echo -e "\n${GREEN}══════════════════════════════════════════════════════════════${NC}"
-    echo -e "${GREEN}✅ MTU set to $new_mtu on $modified configuration(s)${NC}"
-    echo -e "${GREEN}══════════════════════════════════════════════════════════════${NC}\n"
-    
-    echo -e "${YELLOW}Note: Changes are saved to config files but services are not restarted.${NC}"
-    read -p "Restart all services now to apply changes? (y/N): " restart_choice
-    
-    if [[ "$restart_choice" =~ ^[Yy]$ ]]; then
-        restart_all_services "${services[@]}"
-    fi
-    
-    pause
 }
 
 test_mtu() {
@@ -4559,47 +4712,24 @@ run_mtu_test() {
             read -p "Apply recommended MTU ($recommended) to this server's client config? (y/N): " apply_mtu
             
             if [[ "$apply_mtu" =~ ^[Yy]$ ]]; then
-                local target_config=""
-                while IFS= read -r -d '' file; do
-                    if grep -q "$target_ip" "$file" 2>/dev/null; then
-                        target_config="$file"
-                        break
-                    fi
-                done < <(find "$CONFIG_DIR" -name "*.yaml" -type f -print0 2>/dev/null)
-                
-                if [ -n "$target_config" ]; then
-                    local backup_file="${target_config}.backup-$(date +%Y%m%d-%H%M%S)"
-                    cp "$target_config" "$backup_file"
-                    print_info "Backup created: $(basename "$backup_file")"
-
-                    if grep -q "mtu:" "$target_config"; then
-                        sed -i "s/mtu:.*/mtu: $recommended/" "$target_config"
+                local -a candidates=()
+                local target_config config_name service_name restart_svc
+                mapfile -d '' -t candidates < <(
+                    find "$CONFIG_DIR" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.yml' \) -print0
+                )
+                if target_config=$(kcp_config mtu-for-peer "$recommended" "$target_ip" "${candidates[@]}"); then
+                    if [[ -z $target_config ]]; then
+                        print_info 'This configuration already uses the recommended MTU.'
                     else
-                        if grep -q "kcp:" "$target_config"; then
-                            sed -i "/kcp:/a\    mtu: $recommended" "$target_config"
-                        else
-                            sed -i "/transport:/a \  kcp:\n    mtu: $recommended" "$target_config"
+                        config_name=${target_config##*/}
+                        service_name="paqet-${config_name%.*}.service"
+                        print_success "MTU set to $recommended in $config_name"
+                        if list_paqet_units | grep -Fxq -- "$service_name" &&
+                            read -r -p "Restart this service now? (y/N): " restart_svc &&
+                            [[ $restart_svc =~ ^[Yy]$ ]]; then
+                            change_service_states restart "$service_name"
                         fi
                     fi
-                    print_success "MTU set to $recommended in $(basename "$target_config")"
-
-                    local config_name=$(basename "$target_config" .yaml)
-                    local service_name="paqet-${config_name}.service"
-                    
-                    if systemctl list-unit-files 2>/dev/null | grep -q "$service_name"; then
-                        echo ""
-                        read -p "Restart this service now? (y/N): " restart_svc
-                        if [[ "$restart_svc" =~ ^[Yy]$ ]]; then
-                            systemctl restart "$service_name"
-                            if systemctl is-active --quiet "$service_name"; then
-                                print_success "Service restarted successfully"
-                            else
-                                print_error "Service failed to restart"
-                            fi
-                        fi
-                    fi
-                else
-                    print_warning "Could not find config file for this server"
                 fi
             fi
         else
@@ -4616,40 +4746,6 @@ run_mtu_test() {
     fi
 }
 
-# Helper function to restart all services
-restart_all_services() {
-    local services=("$@")
-    echo -e "\n${YELLOW}Restarting all Paqet services...${NC}"
-    
-    local success_count=0
-    local fail_count=0
-    
-    for svc in "${services[@]}"; do
-        local service_name="${svc%.service}"
-        local display_name="${service_name#paqet-}"
-        
-        echo -n " Restarting $display_name... "
-        
-        if systemctl restart "$svc" >/dev/null 2>&1; then
-            sleep 1
-            if systemctl is-active --quiet "$svc" 2>/dev/null; then
-                echo -e "${GREEN}✅ SUCCESS${NC}"
-                ((success_count++))
-            else
-                echo -e "${RED}❌ FAILED (not running)${NC}"
-                ((fail_count++))
-            fi
-        else
-            echo -e "${RED}❌ FAILED${NC}"
-            ((fail_count++))
-        fi
-    done
-    
-    echo -e "\n${CYAN}Results:${NC}"
-    echo -e " ${GREEN}✅ Success:${NC} $success_count service(s)"
-    echo -e " ${RED}❌ Failed:${NC} $fail_count service(s)"
-}
-
 # Helper function for live logs
 live_log_all_services() {
     local services=("$@")
@@ -4658,12 +4754,13 @@ live_log_all_services() {
     echo -e "${CYAN}Showing logs from all paqet services (Ctrl+C to exit)${NC}\n"
     sleep 2
     
-    local journal_args=""
+    local -a journal_args=()
+    local svc
     for svc in "${services[@]}"; do
-        journal_args="$journal_args -u $svc"
+        journal_args+=(-u "$svc")
     done
-    
-    journalctl $journal_args -f --output=short-iso
+
+    journalctl "${journal_args[@]}" -f --output=short-iso
     echo -e "\n${YELLOW}Returned from log monitoring${NC}"
     pause
 }
@@ -5012,8 +5109,7 @@ uninstall_paqet() {
     print_step "Stopping services..."
     
     local services=()
-    mapfile -t services < <(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null |
-                          grep -E '^paqet-.*\.service' | awk '{print $1}' || true)
+    mapfile -t services < <(list_paqet_units)
     
     for service in "${services[@]}"; do
         systemctl stop "$service" 2>/dev/null || true
@@ -5981,7 +6077,8 @@ main_menu() {
         echo -e "${CYAN}10.${NC}🚪 Exit"
         echo ""
         
-        read -p "Select option [0-10]: " choice
+        local choice
+        read -r -p "Select option [0-10]: " choice || return
         
         case $choice in
             0) install_paqet ;;
@@ -6009,6 +6106,12 @@ main_menu() {
 # START
 # ================================================
 
-check_root
-ensure_manager_command
-main_menu
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    case ${1:-} in
+        --version) printf 'Paqet Manager %s\n' "$SCRIPT_VERSION"; exit 0 ;;
+        --help|-h) printf 'Usage: bash paqet-manager.sh [--help|--version]\n'; exit 0 ;;
+    esac
+    check_root
+    ensure_manager_command
+    main_menu
+fi

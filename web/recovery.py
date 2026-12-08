@@ -15,7 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import yaml
 
-import panel as p
+import panel_common as p
 
 
 FORMAT = "paqet-client-recovery-v1"

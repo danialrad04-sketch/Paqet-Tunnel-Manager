@@ -75,6 +75,16 @@ class UpdateWorkerTest(unittest.TestCase):
                 (panel / "packet-rules.sh").touch()
                 unit = base / "paqetpanel.service"
                 unit.write_text("old unit")
+                companion = base / "paqet-game-wireguard.service"
+                companion.write_text("old companion")
+                new_module = panel / "new-feature.py"
+                new_asset = panel / "static" / "new-feature.js"
+                new_unit = base / "paqet-game-openvpn.service"
+                original_bind = state / "http.env"
+                original_bind.write_text("PAQET_HTTP_BIND=127.0.0.1\n")
+                token = state / "token"
+                token.write_text("old token")
+                (state / "customers.json").write_text("runtime state")
                 repo = base / "source"
                 repo.mkdir()
                 git = lambda *args: subprocess.check_output(["git", "-C", str(repo), *args], text=True,
@@ -91,6 +101,10 @@ class UpdateWorkerTest(unittest.TestCase):
                     f"printf 'new interface' > {shlex.quote(str(panel / 'static/index.html'))}",
                     f"printf 'new Python' > {shlex.quote(str(panel / 'panel.py'))}",
                     f"printf 'new unit' > {shlex.quote(str(unit))}",
+                    f"printf 'new companion' > {shlex.quote(str(companion))}",
+                    f"touch {shlex.quote(str(new_module))} {shlex.quote(str(new_asset))} {shlex.quote(str(new_unit))}",
+                    f"printf 'PAQET_HTTP_BIND=0.0.0.0\\n' > {shlex.quote(str(original_bind))}",
+                    f"printf 'new token' > {shlex.quote(str(token))}",
                     'revision=$(git -C "$(dirname -- "$0")" rev-parse HEAD)',
                     f'printf "%s\\n" "$revision" > {shlex.quote(str(state / "revision"))}',
                     "exit 1" if fail else "exit 0",
@@ -109,6 +123,7 @@ class UpdateWorkerTest(unittest.TestCase):
                 }.items():
                     worker = worker.replace(line, value)
                 (base / "worker.sh").write_text(worker)
+                shutil.copyfile(ROOT / "web/install-transaction.sh", base / "install-transaction.sh")
                 (base / "systemctl").write_text("#!/bin/sh\nexit 0\n")
                 (base / "curl").write_text("#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n"
                                            f"cp {shlex.quote(str(panel / 'static/index.html'))} \"$2\"\n")
@@ -122,3 +137,11 @@ class UpdateWorkerTest(unittest.TestCase):
                 self.assertEqual((state / "revision").read_text().strip(), current if fail else target)
                 self.assertEqual((panel / "panel.py").read_text(), "old Python" if fail else "new Python")
                 self.assertEqual(unit.read_text(), "old unit" if fail else "new unit")
+                self.assertEqual(companion.read_text(), "old companion" if fail else "new companion")
+                self.assertEqual(new_module.exists(), not fail)
+                self.assertEqual(new_asset.exists(), not fail)
+                self.assertEqual(new_unit.exists(), not fail)
+                self.assertEqual(token.read_text(), "old token" if fail else "new token")
+                self.assertEqual(original_bind.read_text().strip(),
+                                 "PAQET_HTTP_BIND=127.0.0.1" if fail else "PAQET_HTTP_BIND=0.0.0.0")
+                self.assertEqual((state / "customers.json").read_text(), "runtime state")

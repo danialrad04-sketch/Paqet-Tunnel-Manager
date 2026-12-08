@@ -1,8 +1,5 @@
 """Managed TCP forwards with fixed-destination HTTPS and QUIC transports."""
 import asyncio
-from collections import defaultdict
-from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import datetime, timezone
 import hmac
 import ipaddress
 import json
@@ -11,12 +8,16 @@ import math
 import re
 import secrets
 import ssl
-from statistics import median
 import threading
 import time
+from collections import defaultdict
+from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import datetime, timezone
+from statistics import median
 
 import acme
-import panel as p
+import panel_common as p
+from stream_io import ProbeTLS, bridge, close, read_header, read_probe_header
 
 try:
     import quic_transport
@@ -101,92 +102,6 @@ def listener_protocols(config):
     return {"tcp", "udp"} if transport == "dual" else {"udp" if transport == "quic" else "tcp"}
 
 
-async def read_header(reader):
-    try:
-        return await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 4)
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
-        raise OSError("Invalid HTTP response") from error
-
-
-async def close(writer):
-    writer.close()
-    try:
-        await asyncio.wait_for(writer.wait_closed(), 2)
-    except (OSError, asyncio.TimeoutError):
-        writer.transport.abort()
-
-
-async def copy(source, dest, count):
-    while chunk := await source.read(65536):
-        dest.write(chunk)
-        await dest.drain()
-        count(len(chunk))
-    if dest.can_write_eof():
-        dest.write_eof()
-
-
-async def bridge(left, right, count):
-    tasks = [asyncio.create_task(copy(left[0], right[1], count)),
-             asyncio.create_task(copy(right[0], left[1], count))]
-    try:
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-        # TLS has no write-half close. Allow the other direction to drain.
-        if pending:
-            await asyncio.wait_for(asyncio.gather(*pending), 30)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-
-class ProbeTLS:
-    """TLS over an existing stream, including over TLS on Python 3.10."""
-    def __init__(self, context, host, reader, writer):
-        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
-        self.session = context.wrap_bio(self.incoming, self.outgoing, server_hostname=host)
-        self.reader, self.writer = reader, writer
-
-    async def perform(self, operation, *args):
-        while True:
-            try:
-                return operation(*args)
-            except ssl.SSLWantReadError:
-                await self.flush()
-                chunk = await self.reader.read(16384)
-                if not chunk:
-                    self.incoming.write_eof()
-                else:
-                    self.incoming.write(chunk)
-            finally:
-                await self.flush()
-
-    async def flush(self):
-        if self.outgoing.pending:
-            self.writer.write(self.outgoing.read())
-            await self.writer.drain()
-
-    async def read(self, size):
-        try:
-            return await self.perform(self.session.read, size)
-        except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
-            return b""
-
-    async def write(self, data):
-        await self.perform(self.session.write, data)
-
-
-async def read_probe_header(read):
-    data = b""
-    while b"\r\n\r\n" not in data:
-        chunk = await read(4096)
-        if not chunk or len(data) + len(chunk) > 16384:
-            raise OSError("Invalid application response")
-        data += chunk
-    return data.split(b"\r\n\r\n", 1)
-
-
 class Relay:
     def __init__(self, directory, demo, panel_port):
         self.directory = directory
@@ -257,68 +172,76 @@ class Relay:
                 raise p.Problem("آدرس شنود IPv4 صریح و پورت آزاد ۱۰۲۴ به بالا لازم است.")
         config = {"name": name, "role": role, "listen": f"{bind}:{port}"}
         if role == "receiver":
-            transport = data.get("transport") or listener_transport(old or config)
-            if transport not in ("https", "quic", "dual"):
-                raise p.Problem("پروتکل گیرنده معتبر نیست.")
-            if old and transport != listener_transport(old):
-                raise p.Problem("برای تغییر پروتکل، گیرندهٔ جدید بسازید.")
-            self.require_quic(transport in ("quic", "dual"))
-            config["transport"] = transport
-            target = data.get("target")
-            if isinstance(target, str) and re.fullmatch(r"[0-9]{1,5}", target):
-                target = "127.0.0.1:" + target
-            target = list(local_peer(target))
-            if transport != "quic" and target[1] == port and bind in ("0.0.0.0", target[0]):
-                raise p.Problem("شنونده و مقصد گیرنده روی یک سوکت قرار دارند.")
-            if target[1] == self.panel_port:
-                raise p.Problem("پورت پنل برای مقصد مسیر مجاز نیست.")
-            config.update(domain=hostname(data.get("domain")), target=target,
-                          key=old.get("key") or secrets.token_urlsafe(32))
-            if transport == "dual":
-                config["quic_key"] = old.get("quic_key") or secrets.token_urlsafe(32)
-        elif role == "entry":
-            primary = data.get("primary") or ""
-            alternate, quic = (peer_profile(data[key], protocol) if data.get(key) is not None else
-                               old.get(key) if data.get(f"keep_{key}") is True else None
-                               for key, protocol in (("peer", "https"), ("quic_peer", "quic")))
-            self.require_quic(bool(quic))
-            if primary:
-                primary = list(local_peer(primary))
-            backup = data.get("backup") or ""
-            if backup:
-                backup = list(local_peer(backup))
-                if not primary or backup == primary:
-                    raise p.Problem("ورودی Paqet جایگزین باید با ورودی اصلی متفاوت باشد.")
-            selected = data.get("selected")
-            if not isinstance(selected, str) or not {"paqet": primary, "https": alternate, "quic": quic, "standby": backup}.get(selected):
-                raise p.Problem("مسیر انتخابی تنظیم نشده است.")
-            probe = data.get("probe", "tls")
-            if probe not in ("tcp", "tls", "http", "https"):
-                raise p.Problem("روش آزمون معتبر نیست.")
-            probe_host = ""
-            path = "/"
-            if probe in ("http", "https"):
-                probe_host = hostname(data.get("probe_host"))
-                path = data.get("probe_path") or "/"
-                if not isinstance(path, str) or not re.fullmatch(r"/[!-~]{0,1023}", path):
-                    raise p.Problem("مسیر HTTP باید با / آغاز شود و فاصله نداشته باشد.")
-            policy = route_policy(data)
-            if policy not in ("manual", "failover", "adaptive"):
-                raise p.Problem("سیاست انتخاب مسیر معتبر نیست.")
-            if policy != "manual" and probe == "tcp" and (primary or backup or not (alternate and quic)):
-                raise p.Problem("جابه‌جایی خودکار به آزمون TLS یا HTTP(S) یا هر دو مسیر احراز هویت‌شدهٔ HTTPS و QUIC نیاز دارد.")
-            if policy == "adaptive" and sum(bool(route) for route in (primary, alternate, quic, backup)) < 2:
-                raise p.Problem("انتخاب هوشمند به دست‌کم دو مسیر تنظیم‌شده نیاز دارد.")
-            config.update(primary=primary, peer=alternate, quic_peer=quic, backup=backup, selected=selected, probe=probe,
-                          probe_host=probe_host, probe_path=path, policy=policy, automatic=policy != "manual",
-                          budget=p.number(data.get("budget") or 0, 0, 999999, "سقف GiB"))
-            for upstream in (primary, backup):
-                if upstream and upstream[1] == self.panel_port:
-                    raise p.Problem("پورت پنل برای مقصد مسیر مجاز نیست.")
-                if upstream and upstream[1] == port and bind in ("0.0.0.0", upstream[0]):
-                    raise p.Problem("ورودی و مقصد Paqet روی یک سوکت قرار دارند.")
+            self.configure_receiver(config, data, old, bind, port)
         else:
-            raise p.Problem("نقش مسیر معتبر نیست.")
+            self.configure_entry(config, data, old, bind, port)
+        self.check_listener(name, bind, port, config)
+        return config
+
+    def configure_receiver(self, config, data, old, bind, port):
+        transport = data.get("transport") or listener_transport(old or config)
+        if transport not in ("https", "quic", "dual"):
+            raise p.Problem("پروتکل گیرنده معتبر نیست.")
+        if old and transport != listener_transport(old):
+            raise p.Problem("برای تغییر پروتکل، گیرندهٔ جدید بسازید.")
+        self.require_quic(transport in ("quic", "dual"))
+        config["transport"] = transport
+        target = data.get("target")
+        if isinstance(target, str) and re.fullmatch(r"[0-9]{1,5}", target):
+            target = "127.0.0.1:" + target
+        target = list(local_peer(target))
+        if transport != "quic" and target[1] == port and bind in ("0.0.0.0", target[0]):
+            raise p.Problem("شنونده و مقصد گیرنده روی یک سوکت قرار دارند.")
+        if target[1] == self.panel_port:
+            raise p.Problem("پورت پنل برای مقصد مسیر مجاز نیست.")
+        config.update(domain=hostname(data.get("domain")), target=target,
+                      key=old.get("key") or secrets.token_urlsafe(32))
+        if transport == "dual":
+            config["quic_key"] = old.get("quic_key") or secrets.token_urlsafe(32)
+
+    def configure_entry(self, config, data, old, bind, port):
+        primary = data.get("primary") or ""
+        alternate, quic = (peer_profile(data[key], protocol) if data.get(key) is not None else
+                           old.get(key) if data.get(f"keep_{key}") is True else None
+                           for key, protocol in (("peer", "https"), ("quic_peer", "quic")))
+        self.require_quic(bool(quic))
+        if primary:
+            primary = list(local_peer(primary))
+        backup = data.get("backup") or ""
+        if backup:
+            backup = list(local_peer(backup))
+            if not primary or backup == primary:
+                raise p.Problem("ورودی Paqet جایگزین باید با ورودی اصلی متفاوت باشد.")
+        selected = data.get("selected")
+        if not isinstance(selected, str) or not {"paqet": primary, "https": alternate, "quic": quic, "standby": backup}.get(selected):
+            raise p.Problem("مسیر انتخابی تنظیم نشده است.")
+        probe = data.get("probe", "tls")
+        if probe not in ("tcp", "tls", "http", "https"):
+            raise p.Problem("روش آزمون معتبر نیست.")
+        probe_host = ""
+        path = "/"
+        if probe in ("http", "https"):
+            probe_host = hostname(data.get("probe_host"))
+            path = data.get("probe_path") or "/"
+            if not isinstance(path, str) or not re.fullmatch(r"/[!-~]{0,1023}", path):
+                raise p.Problem("مسیر HTTP باید با / آغاز شود و فاصله نداشته باشد.")
+        policy = route_policy(data)
+        if policy not in ("manual", "failover", "adaptive"):
+            raise p.Problem("سیاست انتخاب مسیر معتبر نیست.")
+        if policy != "manual" and probe == "tcp" and (primary or backup or not (alternate and quic)):
+            raise p.Problem("جابه‌جایی خودکار به آزمون TLS یا HTTP(S) یا هر دو مسیر احراز هویت‌شدهٔ HTTPS و QUIC نیاز دارد.")
+        if policy == "adaptive" and sum(bool(route) for route in (primary, alternate, quic, backup)) < 2:
+            raise p.Problem("انتخاب هوشمند به دست‌کم دو مسیر تنظیم‌شده نیاز دارد.")
+        config.update(primary=primary, peer=alternate, quic_peer=quic, backup=backup, selected=selected, probe=probe,
+                      probe_host=probe_host, probe_path=path, policy=policy, automatic=policy != "manual",
+                      budget=p.number(data.get("budget") or 0, 0, 999999, "سقف GiB"))
+        for upstream in (primary, backup):
+            if upstream and upstream[1] == self.panel_port:
+                raise p.Problem("پورت پنل برای مقصد مسیر مجاز نیست.")
+            if upstream and upstream[1] == port and bind in ("0.0.0.0", upstream[0]):
+                raise p.Problem("ورودی و مقصد Paqet روی یک سوکت قرار دارند.")
+
+    def check_listener(self, name, bind, port, config):
         protocols = listener_protocols(config)
         for other in self.configs.values():
             if other["name"] == name or not protocols & listener_protocols(other):
@@ -326,7 +249,6 @@ class Relay:
             other_bind, other_port = p.endpoint(other["listen"], True)
             if port == other_port and (bind == other_bind or "0.0.0.0" in (bind, other_bind)):
                 raise p.Problem("پورت ورودی با مسیر دیگری تداخل دارد.")
-        return config
 
     def require_quic(self, required=True):
         if required and not self.quic and not self.demo:

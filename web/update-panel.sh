@@ -14,6 +14,7 @@ phase=download_failed
 installed=no
 backed_up=no
 install_options=()
+source "$(dirname -- "${BASH_SOURCE[0]}")/install-transaction.sh"
 
 record() {
     /usr/bin/python3 - "$state" "$target" "$1" "$2" <<'PY'
@@ -33,48 +34,22 @@ os.replace(temporary, path)
 PY
 }
 
-restore_panel() {
-    cp -a "$stage/panel/." "$panel/" &&
-    cp -a "$stage/paqetpanel.service" "$unit" || return 1
-    if [[ -e "$stage/revision" ]]; then
-        cp -a "$stage/revision" "$state/revision" || return 1
-    else
-        rm -f -- "$state/revision" || return 1
-    fi
-    if [[ -d "$stage/quic-venv" ]]; then
-        if [[ -e "$panel/quic-venv" || -L "$panel/quic-venv" ]]; then
-            mv -- "$panel/quic-venv" "$stage/failed-quic-venv" || return 1
-        fi
-        mv -- "$stage/quic-venv" "$panel/quic-venv" || return 1
-    fi
-    systemctl daemon-reload && systemctl restart paqetpanel.service || return 1
-    local attempt
-    for attempt in {1..10}; do
-        if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8765/ -o "$stage/served.html" 2>/dev/null &&
-            cmp -s "$stage/served.html" "$stage/panel/static/index.html"; then
-            return 0
-        fi
-        sleep 1
-    done
-    return 1
-}
-
 finish() {
     local code=$?
-    trap - EXIT
+    trap - EXIT INT TERM
     if [[ $installed == yes ]]; then
-        record done complete
+        record done complete || echo "Could not record update completion." >&2
     elif [[ $backed_up == yes ]]; then
-        record running rollback
-        if restore_panel; then
-            record error rolled_back
+        record running rollback || echo "Could not record rollback start." >&2
+        if restore_panel "$stage/backup" "$panel" "$state" "$unit"; then
+            record error rolled_back || echo "Could not record rollback completion." >&2
         else
-            record error rollback_failed
+            record error rollback_failed || true
             echo "Rollback needs attention. Working files are in $stage." >&2
             exit "$code"
         fi
     else
-        record error "$phase"
+        record error "$phase" || true
     fi
     rm -rf -- "$stage"
     exit "$code"
@@ -82,16 +57,18 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-record running download
-
 exec 9>/run/lock/paqet-panel-install.lock
 if ! flock -n 9; then
     phase=busy
     exit 1
 fi
+record running download
 current=unknown
 if [[ -r "$state/revision" ]]; then
-    read -r current < "$state/revision"
+    candidate=$(cat -- "$state/revision")
+    if [[ $candidate =~ ^[a-f0-9]{40}$ ]]; then
+        current=$candidate
+    fi
 fi
 if [[ $current != "$base" ]]; then
     phase=changed
@@ -116,18 +93,13 @@ if [[ $base != unknown ]] && ! git -C "$stage/checkout" merge-base --is-ancestor
 fi
 
 phase=backup_failed
-mkdir "$stage/panel"
-cp -a "$panel"/*.py "$panel"/*.sh "$panel/static" "$stage/panel/"
-cp -a "$unit" "$stage/paqetpanel.service"
-if [[ -r "$state/revision" ]]; then
-    cp -a "$state/revision" "$stage/revision"
-fi
+snapshot_panel "$stage/backup" "$panel" "$state" "$unit"
 if [[ -x "$panel/quic-venv/bin/python" ]]; then
-    cp -a "$panel/quic-venv" "$stage/quic-venv"
     install_options=(--with-quic)
 fi
 backed_up=yes
 record running install
-PAQET_INSTALL_LOCK_HELD=1 bash "$stage/checkout/install-web.sh" "${install_options[@]}"
+PAQET_INSTALL_LOCK_HELD=1 PAQET_INSTALL_ROLLBACK_MANAGED=1 \
+    bash "$stage/checkout/install-web.sh" "${install_options[@]}"
 [[ $(cat "$state/revision") == "$target" ]]
 installed=yes
