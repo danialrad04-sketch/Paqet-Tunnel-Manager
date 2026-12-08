@@ -596,10 +596,61 @@
       </section>
 
       <section id="xray" class="page" hidden>
-        <div class="page-head"><div><h1>پروفایل Xray VLESS</h1><p class="muted">ساخت فایل گیرنده و لینک‌های اتصال برای گره‌های خودتان</p></div></div>
+        <div class="page-head"><div><h1>Xray VLESS</h1><p class="muted">راه‌اندازی گیرنده و ساخت لینک مستقیم یا عبوری از Paqet</p></div></div>
         <div class="xray-workspace">
           <article class="card">
-            <div class="card-head"><div><h2>تنظیمات اتصال</h2><p class="muted">TCP با هدر HTTP و رمزنگاری داخلی VLESS</p></div></div>
+            <div class="card-head"><div><h2>راه‌اندازی خودکار</h2><p class="muted" id="xray-mode-note"></p></div></div>
+            <form class="card-body form-grid" id="xray-managed-form">
+              <label class="field wide">این پنل چه نقشی دارد؟
+                <select name="mode">
+                  <option value="direct">اتصال مستقیم · Xray روی همین سرور</option>
+                  <option value="outside">سرور خارج · گیرنده پشت Paqet</option>
+                  <option value="entry">سرور ایران · ورودی به گیرندهٔ خارج</option>
+                </select>
+              </label>
+              <label class="field wide"><span id="xray-managed-address-label">IP یا دامنهٔ همین سرور</span><input name="address" dir="ltr" maxlength="254" required autocomplete="off"></label>
+              <label class="field wide" data-xray-modes="outside" hidden>تونل سرور Paqet<select name="server_tunnel" required></select></label>
+              <label class="field wide" data-xray-modes="entry" hidden>تونل کلاینت Paqet<select name="client_tunnel" required></select></label>
+              <label class="field wide" data-xray-modes="entry" hidden>فایل اتصال Xray از پنل خارج<input type="file" id="xray-pair-input" accept=".json,application/json" required></label>
+              <label class="field wide" data-xray-modes="direct outside">دامنهٔ هدر HTTP <small class="muted">اختیاری. پیش‌فرض، آدرس واردشدهٔ خودت است.</small><input name="http_host" maxlength="254" dir="ltr" spellcheck="false"></label>
+              <details class="advanced wide">
+                <summary>پورت‌ها و پایش مسیر<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                <div class="form-grid">
+                  <label class="field">پورت native<input name="native_port" type="number" min="1024" max="65535" value="25565" dir="ltr"></label>
+                  <label class="field">پورت xorpub<input name="xor_port" type="number" min="1024" max="65535" value="24443" dir="ltr"></label>
+                  <label class="field wide" data-xray-modes="direct outside">مسیر HTTP<input name="path" maxlength="200" value="/" required dir="ltr"></label>
+                  <label class="field wide" data-xray-modes="direct entry">URL پایش اختیاری<input name="probe_url" type="url" maxlength="1024" dir="ltr" placeholder="https://probe.example.com/health"></label>
+                </div>
+              </details>
+              <label class="route-check wide" id="xray-replace-wrap" hidden><input name="replace" type="checkbox"> در صورت تغییر تنظیمات گیرنده، کلید و لینک تازه صادر شود</label>
+              <p class="error wide" id="xray-managed-error" role="alert" hidden></p>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="play"></span><span id="xray-start-label">راه‌اندازی گیرنده</span></button></div>
+            </form>
+          </article>
+          <article class="card xray-output">
+            <div class="card-head"><div><h2>وضعیت اتصال</h2><p class="muted" id="xray-managed-status" role="status">در حال دریافت وضعیت سرویس…</p></div></div>
+            <div class="card-body xray-state">
+              <section id="xray-receiver-state" hidden>
+                <p id="xray-receiver-info"></p>
+                <div class="inventory-actions">
+                  <button type="button" class="btn outline" id="xray-receiver-export"><span data-icon="download"></span><span id="xray-receiver-export-label">فایل‌های اتصال</span></button>
+                  <button type="button" class="btn ghost" id="xray-stop">توقف گیرنده</button>
+                </div>
+              </section>
+              <section id="xray-entry-state" hidden>
+                <p id="xray-entry-info"></p>
+                <div class="inventory-actions">
+                  <button type="button" class="btn outline" id="xray-entry-export"><span data-icon="download"></span>لینک‌های ورودی ایران</button>
+                  <button type="button" class="btn ghost" id="xray-disconnect">جدا کردن ورودی</button>
+                </div>
+              </section>
+              <p class="muted" id="xray-network-note" hidden>وضعیت فعال، شنود محلی را تأیید می‌کند. برای اتصال عمومی، دو پورت TCP همین ورودی باید از شبکهٔ مشتری باز باشند.</p>
+            </div>
+          </article>
+        </div>
+        <div class="xray-workspace">
+          <details class="card advanced xray-manual">
+            <summary>ساخت فایل برای نصب دستی<span class="summary-chevron" data-icon="chevron-down"></span></summary>
             <form class="card-body form-grid" id="xray-profile-form">
               <label class="field wide">دامنه یا IP گره‌ها<textarea name="nodes" rows="3" maxlength="4096" required spellcheck="false" dir="ltr" placeholder="edge1.example.com&#10;edge2.example.com"></textarea><small class="muted">حداکثر ۱۶ گره. هر آدرس را در یک خط و بدون پورت بنویسید.</small></label>
               <label class="field wide">دامنهٔ هدر HTTP<input name="http_host" maxlength="254" required dir="ltr" spellcheck="false" placeholder="gateway.example.com"></label>
@@ -621,11 +672,12 @@
               <p class="error wide" id="xray-profile-error" role="alert" hidden></p>
               <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="plus"></span>ساخت کانفیگ</button></div>
             </form>
-          </article>
+          </details>
           <article class="card xray-output">
             <div class="card-head"><div><h2>فایل‌های پروفایل</h2><p class="muted" id="xray-profile-status" role="status">پس از ساخت کانفیگ، فایل‌ها آمادهٔ دانلود می‌شوند.</p></div></div>
             <div class="card-body" id="xray-profile-downloads" hidden>
               <div class="xray-files">
+                <button class="btn primary" id="xray-download-pair" type="button" hidden><span data-icon="download"></span>فایل اتصال برای پنل ایران</button>
                 <button class="btn outline" id="xray-download-receiver" type="button"><span data-icon="download"></span>تنظیمات گیرنده</button>
                 <button class="btn outline" id="xray-download-client" type="button"><span data-icon="download"></span>تنظیمات کلاینت</button>
                 <button class="btn outline" id="xray-download-links" type="button"><span data-icon="download"></span>فایل لینک‌های VLESS</button>
@@ -638,11 +690,7 @@
                 </div>
               </details>
             </div>
-            <div class="card-body xray-install">
-              <p>روی هر گره با Xray نصب‌شده، فایل گیرنده را اجرا کنید.</p>
-              <code dir="ltr">xray run -c receiver.json</code>
-              <p>فایل‌ها حاوی اطلاعات اتصال خصوصی هستند. آن‌ها را پیش از بستن صفحه دانلود کنید.</p>
-            </div>
+            <p class="card-body muted">فایل‌ها حاوی اطلاعات اتصال خصوصی هستند.</p>
           </article>
         </div>
       </section>

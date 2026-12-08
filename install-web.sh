@@ -195,6 +195,7 @@ WantedBy=multi-user.target
 UNIT
 
     install -m 0644 "$source_dir"/web/paqet-game-{wireguard,openvpn}.service "${unit_path%/*}/"
+    install -m 0644 "$source_dir"/web/xray-paqet-panel.service "${unit_path%/*}/"
     systemctl daemon-reload
     systemctl enable --now certbot.timer
     systemctl enable paqetpanel.service

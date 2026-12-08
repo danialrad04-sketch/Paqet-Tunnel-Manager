@@ -1,0 +1,22 @@
+[Unit]
+Description=Paqet Panel managed Xray VLESS receiver
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/paqet-panel/xray/receiver.json
+
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=receiver.json:/etc/paqet-panel/xray/receiver.json
+ExecStart=/usr/local/lib/paqet-panel/xray/xray run -c %d/receiver.json
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

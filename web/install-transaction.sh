@@ -15,7 +15,7 @@ snapshot_panel() {
             cp -a -- "$entry" "$backup/state/" || return
         fi
     done
-    for entry in "$unit_path" "${unit_path%/*}"/paqet-game-{wireguard,openvpn}.service; do
+    for entry in "$unit_path" "${unit_path%/*}"/paqet-game-{wireguard,openvpn}.service "${unit_path%/*}"/xray-paqet-panel.service; do
         if [[ -e "$entry" || -L "$entry" ]]; then
             cp -a -- "$entry" "$backup/units/" || return
         fi
@@ -84,7 +84,7 @@ restore_panel() {
         name=${entry##*/}
         restore_item "$backup/state/$name" "$entry" "$failed/state/$name" || return
     done
-    for entry in "$unit_path" "${unit_path%/*}"/paqet-game-{wireguard,openvpn}.service; do
+    for entry in "$unit_path" "${unit_path%/*}"/paqet-game-{wireguard,openvpn}.service "${unit_path%/*}"/xray-paqet-panel.service; do
         name=${entry##*/}
         restore_item "$backup/units/$name" "$entry" "$failed/units/$name" || return
     done

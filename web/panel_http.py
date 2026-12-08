@@ -420,6 +420,17 @@ class Panel(BaseHTTPRequestHandler):
             raise Problem(str(error)) from error
         self.answer(201, bundle)
 
+    def view_xray_service(self, _host):
+        self.answer(200, self.server.xray_service.view())
+
+    def change_xray_service(self, _host):
+        data = self.payload()
+        try:
+            result = self.server.xray_service.operation(data)
+        except ValueError as error:
+            raise Problem(str(error)) from error
+        self.answer(202 if data.get("action") == "start" else 200, result)
+
     def change_relay(self, _host):
         relay = self.server.relay
         data = self.payload()
@@ -563,6 +574,8 @@ API_ROUTES = {
     ("GET", "/api/relays"): Panel.view_relays,
     ("POST", "/api/relays"): Panel.change_relay,
     ("POST", "/api/xray-profiles"): Panel.create_xray_profiles,
+    ("GET", "/api/xray-service"): Panel.view_xray_service,
+    ("POST", "/api/xray-service"): Panel.change_xray_service,
     ("POST", "/api/recovery"): Panel.recovery,
     ("GET", "/api/host-report"): Panel.host_report,
     ("GET", "/api/archives"): Panel.archives,

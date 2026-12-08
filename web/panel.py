@@ -772,6 +772,7 @@ def main():
     from panel_http import Panel, PanelServer, Sessions
     from relay import Relay
     from updates import Updates
+    from xray_service import XrayService
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true")
@@ -793,6 +794,7 @@ def main():
         server.manager = Manager(options.demo, port)
         server.relay = Relay(STATE, options.demo, port)
         server.game_vpn = GameVPN(STATE, server.manager)
+        server.xray_service = XrayService(STATE, server.manager)
         server.gaming_dns = GamingDNS(STATE, server.relay.loop, options.demo)
         asyncio.run_coroutine_threadsafe(server.gaming_dns.start(), server.relay.loop)
         asyncio.run_coroutine_threadsafe(server.gaming_dns.refresh_certificate(), server.relay.loop)

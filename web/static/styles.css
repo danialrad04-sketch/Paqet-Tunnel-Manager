@@ -980,10 +980,11 @@ pre.terminal{background:var(--terminal);color:#d4d4d8;border-color:#1f1f24;min-h
 .xray-output{background:linear-gradient(145deg,var(--accent-soft),transparent 40%),var(--card)}
 .xray-files{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;margin-block-end:12px}
 .xray-files .btn{min-width:0;justify-content:center;white-space:normal}
-.xray-install{color:var(--muted)}
-.xray-install p{margin:0 0 6px}
-.xray-install p:last-child{margin:10px 0 0}
-.xray-install code{display:inline-block;padding:3px 8px;border-radius:var(--radius-sm);background:var(--muted-bg);color:var(--fg-2)}
+.xray-manual{padding:10px 14px}
+.xray-manual form{margin-block-start:12px}
+.xray-state{display:grid;gap:12px}
+.xray-state section{padding-block-end:12px;border-block-end:1px solid var(--border)}
+.xray-state p{margin:0 0 8px}
 @media (max-width:760px){.xray-workspace{grid-template-columns:1fr}}
 @media (max-width:640px){
   .game-catalog-filters{grid-template-columns:1fr 1fr}

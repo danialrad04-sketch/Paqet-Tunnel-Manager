@@ -79,6 +79,12 @@ def stream(hostname, path):
     }}}
 
 
+def http_path(path):
+    if not isinstance(path, str) or not HTTP_PATH.fullmatch(path):
+        raise ValueError("مسیر HTTP باید با / شروع شود و فقط نویسه‌های ASCII مجاز داشته باشد.")
+    return path
+
+
 def make_profiles(data):
     addresses = data.get("nodes")
     if not isinstance(addresses, list) or not 1 <= len(addresses) <= 16:
@@ -87,9 +93,7 @@ def make_profiles(data):
     if len(nodes) != len(set(nodes)):
         raise ValueError("آدرس گره‌ها باید متفاوت باشند.")
     http_host = host(data.get("http_host"))
-    path = data.get("path", "/")
-    if not isinstance(path, str) or not HTTP_PATH.fullmatch(path):
-        raise ValueError("مسیر HTTP باید با / شروع شود و فقط نویسه‌های ASCII مجاز داشته باشد.")
+    path = http_path(data.get("path", "/"))
     listen = bind_ip(data.get("listen", "127.0.0.1"))
     native_port = port(data.get("native_port", 25565))
     xor_port = port(data.get("xor_port", 24443))
@@ -101,10 +105,6 @@ def make_profiles(data):
     transport = stream(http_host, path)
     receiver = {"log": {"loglevel": "warning"}, "inbounds": [],
                 "outbounds": [{"protocol": "freedom"}]}
-    client = {"log": {"loglevel": "warning"}, "inbounds": [
-        {"tag": "local-socks", "listen": "127.0.0.1", "port": socks_port,
-         "protocol": "socks", "settings": {"udp": True}},
-    ], "outbounds": []}
     routes = []
     for mode, bind_port in (("native", native_port), ("xorpub", xor_port)):
         keys = encryption_pair(mode)
@@ -112,6 +112,15 @@ def make_profiles(data):
                                      "settings": {"decryption": keys["decryption"], "clients": [{"id": subscriber}]},
                                      "streamSettings": transport})
         routes.append((mode, bind_port, keys["encryption"]))
+    return {"receiver": receiver, **make_clients(nodes, http_host, path, routes, subscriber, socks_port, probe_url)}
+
+
+def make_clients(nodes, http_host, path, routes, subscriber, socks_port=10808, probe_url=None):
+    transport = stream(http_host, path)
+    client = {"log": {"loglevel": "warning"}, "inbounds": [
+        {"tag": "local-socks", "listen": "127.0.0.1", "port": socks_port,
+         "protocol": "socks", "settings": {"udp": True}},
+    ], "outbounds": []}
     links = []
     for index, address in enumerate(nodes, 1):
         for mode, bind_port, encryption in routes:
@@ -130,4 +139,4 @@ def make_profiles(data):
             "balancers": [{"tag": "measured", "selector": ["node-"], "strategy": {"type": "leastPing"},
                            "fallbackTag": client["outbounds"][0]["tag"]}],
         }
-    return {"receiver": receiver, "client": client, "links": links}
+    return {"client": client, "links": links}
