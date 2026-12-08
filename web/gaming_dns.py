@@ -40,6 +40,7 @@ from dns_protocol import (
     read_hello,
     redirected,
 )
+from dns_subscribers import ACCESS, UsageLedger, subscriber_options
 from stream_io import ProbeTLS, read_probe_header
 
 DNS_PORT = 53
@@ -114,9 +115,10 @@ class GamingDNS(dns_ops.DNSOperations):
         self.activation_context = None
         self.certificate_job = None
         self.index = self.address_index(self.state)
+        self.usage = UsageLedger(directory / "gaming-dns-usage.json", loop, demo=demo)
+        self.usage.reconcile(self.state["customers"])
         self.last_error = ""
         self.work = 0
-        self.counts = Counter()
         self.response_codes = Counter()
         self.response_times = deque(maxlen=256)
         self.last_check = None
@@ -145,6 +147,12 @@ class GamingDNS(dns_ops.DNSOperations):
                     self.last_error = str(error)
                     logging.warning("Gaming DNS listener could not start")
 
+    async def stop(self):
+        self.close_listeners()
+        if self.replica_task is not None:
+            self.replica_task.cancel()
+        self.usage.flush()
+
     def call(self, operation, *args):
         future = asyncio.run_coroutine_threadsafe(getattr(self, operation)(*args), self.loop)
         try:
@@ -158,6 +166,7 @@ class GamingDNS(dns_ops.DNSOperations):
             p.atomic(self.file, json.dumps(state, ensure_ascii=False), 0o600)
         self.state = state
         self.index = self.address_index(state)
+        self.usage.reconcile(state["customers"])
 
     @staticmethod
     def address_index(state):
@@ -430,9 +439,10 @@ class GamingDNS(dns_ops.DNSOperations):
                 if raw_days != "" or current is None:
                     days = p.number(raw_days, 1, 366, "مدت تمدید به روز")
                     expires = max(expires, now) + days * 86400
+                options = subscriber_options(data, current or {}, SERVICES)
                 key = key or secrets.token_hex(8)
                 customers[key] = {**(current or {}), "label": label.strip(), "addresses": addresses, "expires": expires,
-                                  "plan": plan, "enabled": current["enabled"] if current else True}
+                                  "plan": plan, "enabled": current["enabled"] if current else True, **options}
                 if len(addresses) == 3:
                     customers[key].pop("activation_ip", None)
             elif current is None:
@@ -446,12 +456,14 @@ class GamingDNS(dns_ops.DNSOperations):
             else:
                 raise p.Problem("عملیات مشتری معتبر نیست.")
             self.commit({**self.state, "customers": customers, "audit": dns_ops.event(self.state, action, key)})
-            if current and (action != "save" or current["addresses"] != customers[key]["addresses"]):
+            if current and (action != "save" or any(
+                current.get(field) != customers[key].get(field)
+                for field in ("addresses", "activation_ip", "quota_bytes", "access", "packages", "usage_epoch")
+            )):
                 for writer, owner in self.clients.items():
                     if owner == key:
                         writer.close()
             if action == "delete":
-                self.counts.pop(key, None)
                 self.tokens.pop(key, None)
         return await self.view()
 
@@ -489,20 +501,56 @@ class GamingDNS(dns_ops.DNSOperations):
                               if code not in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN)),
                 "p95_ms": percentile(self.response_times, 95)}
 
+    def customer_view(self, key, row, now):
+        usage = self.usage.view(key, row)
+        remaining = max(0, int(row["expires"] - now))
+        status = self.customer_status(key, row, now)
+        return {
+            "id": key,
+            **{name: value for name, value in row.items() if name not in ("activation_key", "doh_key", "usage_epoch")},
+            "access": row.get("access", list(ACCESS)),
+            "packages": row.get("packages"),
+            "quota_bytes": row.get("quota_bytes"),
+            "usage": usage,
+            "queries": usage["queries"],
+            "remaining_seconds": remaining,
+            "expired": row["expires"] <= now,
+            "status": status,
+            "expiring": status == "active" and row["expires"] <= now + 3 * 86400,
+        }
+
+    def customer_status(self, key, row, now):
+        if not row["enabled"]:
+            return "paused"
+        if row["expires"] <= now:
+            return "expired"
+        limit = row.get("quota_bytes")
+        if limit is not None:
+            if not self.usage.ready or self.usage.error:
+                return "meter-unavailable"
+            if self.usage.spent(key, row) >= limit:
+                return "exhausted"
+        return "active"
+
+    def consume_usage(self, key, channel, size, *, query=False):
+        row = self.state["customers"].get(key)
+        if (row is None or channel not in row.get("access", ACCESS)
+                or self.customer_status(key, row, time.time()) != "active"):
+            return False
+        return self.usage.consume(key, row, channel, size, query=query)
+
     async def view(self):
         now = time.time()
-        rows = [{"id": key, **{name: value for name, value in row.items() if name not in ("activation_key", "doh_key")},
-                 "queries": self.counts[key], "expired": row["expires"] <= now}
-                for key, row in self.state["customers"].items()]
+        rows = [self.customer_view(key, row, now) for key, row in self.state["customers"].items()]
         settings = {name: value for name, value in self.state["settings"].items() if name != "key"}
         if settings.get("backup"):
             settings["backup"] = {key: value for key, value in settings["backup"].items() if key != "key"}
-        alerts = [self.sync_error] if self.sync_error else []
+        alerts = [error for error in (self.sync_error, self.usage.error) if error]
         listeners = self.listener_status(settings)
         online = bool(self.listeners) and all(listener["ready"] for listener in listeners)
         if settings["enabled"] and not online and not self.demo:
             alerts.append("شنوندهٔ DNS متوقف است.")
-        expiring = sum(1 for row in rows if row["enabled"] and now < row["expires"] <= now + 3 * 86400)
+        expiring = sum(row["expiring"] for row in rows)
         if expiring:
             alerts.append(f"{expiring} اشتراک در سه روز آینده منقضی می‌شود.")
         if settings.get("activation_domain") and not self.demo and acme.inspect(settings["activation_domain"])["status"] != "ready":
@@ -510,6 +558,8 @@ class GamingDNS(dns_ops.DNSOperations):
         return {"settings": settings, "online": online, "demo": self.demo,
                 "services": catalog(), "groups": {key: title for key, (title, _) in GROUPS.items()},
                 "error": self.last_error, "customers": rows, "plans": PLANS,
+                "accounting": {"error": self.usage.error, "node_local": True,
+                               "total_bytes": sum(row["usage"]["bytes"] for row in rows)},
                 "activation": self.activation_base(), "certificate_job": self.certificate_job,
                 "ops": {"policy": self.state.get("policy", []), "revision": self.state.get("revision", 0),
                         "rollback": "previous_policy" in self.state, "audit": self.state.get("audit", []),
@@ -640,6 +690,9 @@ class GamingDNS(dns_ops.DNSOperations):
             now = time.time()
             if not self.activation_base() or not row or not row["enabled"] or row["expires"] <= now:
                 raise p.Problem("اشتراک فعال نیست یا لینک ثبت IP معتبر نیست.")
+            status = self.customer_status(key, row, now)
+            if apply and status != "active":
+                raise p.Problem("برای ادامهٔ استفاده از اشتراک با مدیر سرویس تماس بگیرید.")
             if apply and self.state.get("replica"):
                 raise p.Problem("ثبت IP از لینک ورودی اصلی انجام می‌شود.")
             if apply:
@@ -658,12 +711,16 @@ class GamingDNS(dns_ops.DNSOperations):
                         raise p.Problem("سقف سه تغییر IP در یک روز تکمیل شده است.")
                     update = {**row, "activation_ip": address, "activation_day": day, "activation_changes": count + 1}
                     self.commit({**self.state, "customers": {**customers, key: update}, "audit": dns_ops.event(self.state, "enroll", key)})
-            doh_key = row.get("doh_key")
+            access = row.get("access", ACCESS)
+            doh_key = row.get("doh_key") if "doh" in access else None
             return {"address": self.state["settings"]["address"],
+                    "plain_dns": "dns" in access, "doh_allowed": "doh" in access,
                     "doh": f"{self.activation_base()}/dns-query/{doh_key}" if doh_key else "",
-                    "can_register": not self.state.get("replica"), "secondary": self.state["settings"].get("secondary", ""),
+                    "can_register": status == "active" and not self.state.get("replica"),
+                    "secondary": self.state["settings"].get("secondary", ""),
                     "registered": self.index.get(address) == key, "expires": row["expires"], "plan": PLANS[row.get("plan", "custom")][0],
-                    "days": int((row["expires"] - now + 86399) // 86400)}
+                    "days": int((row["expires"] - now + 86399) // 86400),
+                    "status": status, "usage": self.usage.view(key, row)}
 
     def record(self, key, host, route, ok, start, *, rcode=None):
         if self.state["settings"].get("log_sites") and HOSTNAME.fullmatch(host):
@@ -677,14 +734,15 @@ class GamingDNS(dns_ops.DNSOperations):
         return {"format": "paqet-gaming-dns-v1", "port": settings["origin_port"], "key": settings["key"],
                 "services": settings["services"]}
 
-    def authorize(self, address, *, rate=True, credential=None):
+    def authorize(self, address, *, rate=True, credential=None, channel=None):
         settings = self.state["settings"]
         if not settings["enabled"] or settings.get("mode") == "origin":
             return None
         key = self.index.get(address) if credential is None else next((k for k, row in self.state["customers"].items()
                    if secrets.compare_digest(row.get("doh_key", ""), credential)), None)
         customer = self.state["customers"].get(key)
-        if not customer or not customer["enabled"] or customer["expires"] <= time.time():
+        if (not customer or self.customer_status(key, customer, time.time()) != "active"
+                or (channel is not None and channel not in customer.get("access", ACCESS))):
             return None
         if rate:
             tick = time.monotonic()
@@ -907,20 +965,50 @@ class GamingDNS(dns_ops.DNSOperations):
             if client is not None:
                 client.close()
 
-    def dns_entry(self, host, settings):
+    def customer_https(self, host, settings, profile):
+        if profile is None:
+            return self.allow(host, settings)
+        row = self.state["customers"].get(profile, {})
+        if "https" not in row.get("access", ACCESS):
+            return False
+        scopes = row.get("packages")
+        if scopes is None:
+            return self.allow(host, settings)
+        if rule := self.matching_policy(host, settings):
+            return rule[1] == "route" and rule[0] in scopes
+        return approved_host(host, [item for item in settings["services"] if item in scopes])
+
+    def customer_game(self, host, settings, profile):
+        row = self.state["customers"].get(profile, {})
+        if "game" not in row.get("access", ACCESS):
+            return False
+        rule = self.matching_policy(host, settings)
+        if rule and rule[1] == "direct":
+            return False
+        scopes = row.get("packages")
+        if scopes is None:
+            return True
+        if rule:
+            return rule[0] in scopes
+        packages = settings["services"]
+        return (approved_host(host, [item for item in packages if item in scopes])
+                or "custom" in scopes and not approved_host(host, packages))
+
+    def dns_entry(self, host, settings, profile=None):
         if settings.get("mode") != "entry":
             return None
-        if settings.get("dns_path") != "split" or self.allow(host, settings):
+        if settings.get("dns_path") != "split" or self.customer_https(host, settings, profile):
             return settings
         if any(host == domain or host.endswith("." + domain) for domain in settings.get("tunnel_domains", ())):
             return settings
         return None
 
-    def dns_path(self, name, rdtype, settings):
-        if rdtype in REDIRECT_TYPES and (self.allow(name, settings) or
-                any(rule["host"] == name for rule in settings.get("game_rules", []))):
+    def dns_path(self, name, rdtype, settings, profile=None):
+        game_route = (any(rule["host"] == name for rule in settings.get("game_rules", []))
+                      and self.customer_game(name, settings, profile))
+        if rdtype in REDIRECT_TYPES and (game_route or self.customer_https(name, settings, profile)):
             return "rewrite"
-        return "dns-tunnel" if self.dns_entry(name, settings) else "dns-direct"
+        return "dns-tunnel" if self.dns_entry(name, settings, profile) else "dns-direct"
 
     async def lookup_path(self, query, route, settings, *, use_cache=True):
         if route == "rewrite":
@@ -928,15 +1016,23 @@ class GamingDNS(dns_ops.DNSOperations):
         return await self.resolver(query, settings["upstream"], use_cache=use_cache,
                                    entry=settings if route == "dns-tunnel" else None)
 
-    async def inspect_dns(self, host, kind):
+    async def inspect_dns(self, host, kind, profile=None):
         if kind not in ("A", "AAAA"):
             raise p.Problem("نوع رکورد را انتخاب کنید.")
         host = self.activation_domain(host.strip().removesuffix(".") if isinstance(host, str) else host)
         settings = self.state["settings"]
         if not settings["enabled"] or settings.get("mode") == "origin":
             raise p.Problem("آزمون دامنه را روی ورودی فعال اجرا کنید.")
+        if profile is not None:
+            row = self.state["customers"].get(profile) if isinstance(profile, str) else None
+            if row is None:
+                raise p.Problem("اشتراک انتخاب‌شده پیدا نشد.")
+            if self.customer_status(profile, row, time.time()) != "active":
+                raise p.Problem("اشتراک انتخاب‌شده در حال حاضر دسترسی ندارد.")
+            if not any(channel in row.get("access", ACCESS) for channel in ("dns", "doh")):
+                raise p.Problem("DNS و DoH برای این اشتراک بسته‌اند.")
         query = dns.message.make_query(host, kind)
-        route = self.dns_path(host, query.question[0].rdtype, settings)
+        route = self.dns_path(host, query.question[0].rdtype, settings, profile)
         start = self.loop.time()
         if self.demo and route != "rewrite":
             return {"host": host, "route": route, "rcode": "DEMO", "ms": None, "addresses": []}
@@ -955,7 +1051,7 @@ class GamingDNS(dns_ops.DNSOperations):
             settings = self.state["settings"]
             if record_type == dns.rdatatype.A:
                 self.watch_site(name, settings)
-            route = self.dns_path(name, record_type, settings)
+            route = self.dns_path(name, record_type, settings, profile)
             reply = await self.lookup_path(query, route, settings)
             if reply is None:
                 reply = dns.message.make_response(query)
@@ -967,7 +1063,6 @@ class GamingDNS(dns_ops.DNSOperations):
                 reply = dns.message.make_response(query)
                 reply.flags |= dns.flags.RA | dns.flags.TC
                 packet = reply.to_wire(max_size=limit)
-            self.counts[profile] += 1
             code = reply.rcode()
             self.record_response(code, start)
             self.record(profile, name, route, code == dns.rcode.NOERROR, start, rcode=dns.rcode.to_text(code))
@@ -984,14 +1079,16 @@ class GamingDNS(dns_ops.DNSOperations):
             acquired = True
             address = writer.get_extra_info("peername")[0]
             for _ in range(64):
-                profile = self.authorize(address)
+                profile = self.authorize(address, channel="dns")
                 if not profile:
                     return
                 size = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 5), "big")
                 if not 12 <= size <= MAX_PACKET:
                     return
-                response = await self.answer(await asyncio.wait_for(reader.readexactly(size), 3), profile)
-                if not response or self.authorize(address, rate=False) != profile:
+                packet = await asyncio.wait_for(reader.readexactly(size), 3)
+                response = await self.answer(packet, profile)
+                if (not response or self.authorize(address, rate=False, channel="dns") != profile
+                        or not self.consume_usage(profile, "dns", len(packet) + len(response), query=True)):
                     return
                 writer.write(len(response).to_bytes(2, "big") + response)
                 await asyncio.wait_for(writer.drain(), 5)
@@ -1272,30 +1369,33 @@ class GamingDNS(dns_ops.DNSOperations):
         start = self.loop.time()
         try:
             client_ip = writer.get_extra_info("peername")[0]
-            profile = self.authorize(client_ip)
+            profile = self.authorize(client_ip, channel="https")
             if len(self.clients) >= MAX_WORK or not profile:
                 return
             self.clients[writer] = profile
             host, hello = await asyncio.wait_for(read_hello(reader), 4)
             settings = self.state["settings"]
-            if not self.allow(host, settings):
+            if (self.authorize(client_ip, rate=False, channel="https") != profile
+                    or not self.customer_https(host, settings, profile)
+                    or not self.consume_usage(profile, "https", len(hello))):
                 return
             route = "tls-tunnel" if settings.get("mode") == "entry" else "tls-direct"
             if self.matching_policy(host, settings) == ("custom", "route"):
                 upstream, remote, _ = await self.open_web_stream(host, hello, settings, managed=True)
             else:
                 upstream, remote, _ = await self.open_web_stream(host, hello, settings)
-            if self.authorize(client_ip, rate=False) != profile or writer.is_closing():
+            if self.authorize(client_ip, rate=False, channel="https") != profile or writer.is_closing():
                 return
             connected = True
             self.record(profile, host, route, True, start)
 
             def remaining():
-                if settings is not self.state["settings"] or self.authorize(client_ip, rate=False) != profile:
+                if settings is not self.state["settings"] or self.authorize(client_ip, rate=False, channel="https") != profile:
                     return 0
                 return self.state["customers"][profile]["expires"] - time.time()
 
-            await pipe((reader, writer), (upstream, remote), remaining)
+            await pipe((reader, writer), (upstream, remote), remaining,
+                       consume=lambda size: self.consume_usage(profile, "https", size))
         except (ValueError, dns.exception.DNSException, OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
         finally:

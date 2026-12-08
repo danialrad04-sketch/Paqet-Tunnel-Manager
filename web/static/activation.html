@@ -23,6 +23,8 @@
           <div><dt>پلن</dt><dd>$plan</dd></div>
           <div><dt>زمان باقی‌مانده</dt><dd>$remaining</dd></div>
           <div><dt>پایان اشتراک</dt><dd><time datetime="$expiry_iso" data-local-expiry>$expiry</time></dd></div>
+          <div><dt>حجم مصرف‌شده</dt><dd>$volume_used</dd></div>
+          <div><dt>حجم باقی‌مانده</dt><dd>$volume_left</dd></div>
         </dl>
       </div>
       <div class="visual" aria-hidden="true">
@@ -39,10 +41,10 @@
         $register
       </section>
 
-      <section class="panel endpoints" aria-labelledby="dns-title">
+      <section class="panel endpoints" aria-labelledby="dns-title" $endpoints_hidden>
         <div class="panel-head"><span class="symbol" aria-hidden="true">⌘</span><h2 id="dns-title">آدرس‌های DNS</h2></div>
-        <p>در تنظیمات شبکه، DNS دستی را انتخاب کن و آدرس‌های زیر را وارد کن.</p>
-        <div class="endpoint">
+        <p $primary_hidden>در تنظیمات شبکه، DNS دستی را انتخاب کن و آدرس‌های زیر را وارد کن.</p>
+        <div class="endpoint" $primary_hidden>
           <div><label for="primary">DNS اصلی</label><input id="primary" dir="ltr" readonly value="$address" spellcheck="false"></div>
           <button type="button" class="copy" data-copy="primary">کپی <span class="sr-only">DNS اصلی</span></button>
         </div>
@@ -58,7 +60,7 @@
         <p id="copy-status" class="copy-status" role="status"></p>
       </section>
 
-      <section class="panel test" aria-labelledby="test-title">
+      <section class="panel test" aria-labelledby="test-title" $test_hidden>
         <div class="panel-head"><span class="symbol" aria-hidden="true">⌁</span><h2 id="test-title">آزمون اتصال</h2></div>
         <p>پاسخ DNS از مرورگر روی همین شبکه بررسی می‌شود. بعد از تنظیم DNS روی دستگاه، ورود به بازی یا فروشگاه آن را هم امتحان کن.</p>
         <button id="check" type="button" class="button secondary">آزمون DNS <span aria-hidden="true">↗</span></button>

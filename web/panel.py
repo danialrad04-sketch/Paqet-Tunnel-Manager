@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import ssl
 import subprocess
@@ -791,8 +792,17 @@ def main():
         asyncio.run_coroutine_threadsafe(server.gaming_dns.refresh_certificate(), server.relay.loop)
         server.updates = Updates(STATE, options.demo)
         server.sessions = Sessions(token)
-        print(f"Listening on {bind}:{port}", flush=True)
-        server.serve_forever()
+
+        def terminate(_signal, _frame):
+            raise SystemExit(0)
+
+        previous_handler = signal.signal(signal.SIGTERM, terminate)
+        try:
+            print(f"Listening on {bind}:{port}", flush=True)
+            server.serve_forever()
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
+            server.gaming_dns.call("stop")
 
 
 if __name__ == "__main__":

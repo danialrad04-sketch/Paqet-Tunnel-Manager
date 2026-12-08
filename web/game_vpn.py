@@ -1,32 +1,33 @@
 """WireGuard and OpenVPN gateways and matching Paqet UDP ingress rules."""
-import base64
-from datetime import datetime, timedelta, timezone
 import http.client
 import ipaddress
 import json
-from pathlib import Path
+import logging
 import re
 import secrets
 import subprocess
 import time
+from pathlib import Path
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, x25519
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-import yaml
-
-from dns_catalog import GAME_TITLES
 import panel_common as p
+import yaml
+from dns_catalog import GAME_TITLES
+from tunnel_state import read_text, revision
+from vpn_profiles import (
+    NETWORKS,
+    PORTS,
+    client_profile,
+    ensure_openvpn_keys,
+    gateway_config,
+    wireguard_keys,
+)
 
-
-PORTS = {"wireguard": 51820, "openvpn": 1194}
-NETWORKS = {kind: ipaddress.IPv4Network(f"10.77.{number}.0/24")
-            for kind, number in (("wireguard", 42), ("openvpn", 43))}
-MTU = 1280
 ALLOWED_CLIENTS = 64
 FORMAT = "paqet-game-vpn-v1"
 DEFAULT_DNS = "1.1.1.1"
+CLIENT_ID = re.compile(r"pg-[0-9a-f]{16}")
+MUTATION_FAILURES = (p.Problem, OSError, subprocess.SubprocessError)
+LOGGER = logging.getLogger(__name__)
 
 
 def public_endpoint(value, *, hostname=False):
@@ -99,44 +100,36 @@ def valve_relay_routes(config):
     return [str(route) for route in ipaddress.collapse_addresses(addresses)]
 
 
-def wireguard_keys():
-    key = x25519.X25519PrivateKey.generate()
-    private = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption())
-    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return tuple(base64.b64encode(value).decode() for value in (private, public))
-
-
-def pem_key(key):
-    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                             serialization.NoEncryption()).decode()
-
-
-def certificate(key, name, *, issuer=None, signing_key=None, usage=None):
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    now = datetime.now(timezone.utc)
-    ca = issuer is None
-    builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject if ca else issuer.subject)
-               .public_key(key.public_key()).serial_number(x509.random_serial_number())
-               .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=3650 if ca else 365))
-               .add_extension(x509.BasicConstraints(ca=ca, path_length=0 if ca else None), critical=True)
-               .add_extension(x509.KeyUsage(digital_signature=not ca, content_commitment=False, key_encipherment=False,
-                                            data_encipherment=False, key_agreement=False, key_cert_sign=ca, crl_sign=ca,
-                                            encipher_only=False, decipher_only=False), critical=True))
-    if usage:
-        builder = builder.add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
-    return builder.sign(signing_key or key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
-
-
 class GameVPN:
     def __init__(self, directory, manager):
         self.manager = manager
         self.demo = manager.demo
         self.directory = directory / "game-vpn"
         self.path = self.directory / "state.json"
-        self.state = {"gateway": {}, "clients": {}, "ingress": {}}
+        self._state = {"gateway": {}, "clients": {}, "ingress": {}}
         self.sdr_cache = None
-        if not self.demo and self.path.is_file():
-            self.state = json.loads(self.path.read_text())
+        if not self.demo:
+            try:
+                self._state = self.read_state()
+            except FileNotFoundError:
+                pass
+            except (OSError, p.Problem, ValueError, RecursionError):
+                self._state = None
+                LOGGER.warning("Could not load the saved game VPN state")
+
+    @property
+    def state(self):
+        if self._state is None:
+            raise p.Problem("وضعیت ذخیره‌شدهٔ VPN بازی خوانده نشد. فایل را بررسی و پنل را دوباره راه‌اندازی کنید.")
+        return self._state
+
+    def read_state(self):
+        state = json.loads(read_text(self.path))
+        if not isinstance(state, dict) or not all(
+            isinstance(state.get(section), dict) for section in ("gateway", "clients", "ingress")
+        ):
+            raise ValueError("invalid VPN state")
+        return state
 
     def write(self, name, value):
         if not self.demo:
@@ -145,8 +138,10 @@ class GameVPN:
             p.atomic(path, value, 0o600)
 
     def commit(self, state):
+        if self._state is None:
+            raise p.Problem("فایل وضعیت VPN قابل بازنویسی نیست.")
         self.write("state.json", json.dumps(state, ensure_ascii=False))
-        self.state = state
+        self._state = state
 
     def service(self, kind, action):
         if not self.demo:
@@ -160,64 +155,108 @@ class GameVPN:
         return {kind: p.systemctl("is-active", f"paqet-game-{kind}.service", required=False).returncode == 0
                 for kind in known}
 
-    def gateway_config(self, kind, gateway, clients):
+    def protocol_files(self, kind, gateway, clients, *, include_service_config=True):
+        files = {}
+        if kind == "wireguard" or include_service_config:
+            filename, config = gateway_config(kind, self.directory, gateway, clients)
+            files[filename] = config
         if kind == "wireguard":
-            peers = ["[Peer]\nPublicKey = " + row["public"] + f"\nAllowedIPs = {NETWORKS[kind][row['slot']]}/32"
-                     for row in clients.values() if row["protocol"] == kind]
-            header = f"[Interface]\nPrivateKey = {gateway['wg_private']}\nAddress = {NETWORKS[kind][1]}/24\nListenPort = {PORTS[kind]}\nMTU = {MTU}"
-            return "paqetwg.conf", "\n\n".join([header, *peers]) + "\n"
-        directory = self.directory
-        return "openvpn.conf", f"""local 127.0.0.1
-port {PORTS[kind]}
-proto udp4
-dev paovpn0
-dev-type tun
-topology subnet
-server {NETWORKS[kind].network_address} {NETWORKS[kind].netmask}
-ca {directory}/ca.crt
-cert {directory}/server.crt
-key {directory}/server.key
-tls-crypt {directory}/tls-crypt.key
-dh none
-tls-version-min 1.2
-remote-cert-tls client
-data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305
-allow-compression no
-client-config-dir {directory}/ccd
-ccd-exclusive
-tun-mtu {MTU}
-mssfix 1250
-keepalive 10 60
-persist-key
-persist-tun
-explicit-exit-notify 1
-status {directory}/openvpn-status.csv 10
-status-version 3
-verb 3
-"""
+            return files
 
-    def openvpn_keys(self, gateway):
-        if gateway.get("ca_key"):
-            return
-        ca_key, server_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
-        ca = certificate(ca_key, "Paqet Gaming CA")
-        server_cert = certificate(server_key, "paqet-gaming", issuer=x509.load_pem_x509_certificate(ca.encode()),
-                                  signing_key=ca_key, usage=ExtendedKeyUsageOID.SERVER_AUTH)
-        gateway.update(ca_key=pem_key(ca_key), ca=ca, server_key=pem_key(server_key), server_cert=server_cert,
-                       tls_crypt="-----BEGIN OpenVPN Static key V1-----\n" +
-                       "\n".join(secrets.token_hex(16) for _ in range(16)) + "\n-----END OpenVPN Static key V1-----\n")
-
-    def prepare_openvpn(self, gateway, clients):
-        for name, field in (("ca.crt", "ca"), ("server.crt", "server_cert"), ("server.key", "server_key"), ("tls-crypt.key", "tls_crypt")):
-            self.write(name, gateway[field])
+        files.update({
+            "ca.crt": gateway["ca"],
+            "server.crt": gateway["server_cert"],
+            "server.key": gateway["server_key"],
+            "tls-crypt.key": gateway["tls_crypt"],
+        })
+        ccd = self.directory / "ccd"
         if not self.demo:
-            (self.directory / "ccd").mkdir(exist_ok=True, mode=0o700)
-            for path in (self.directory / "ccd").iterdir():
-                if path.name not in clients:
-                    path.unlink()
+            ccd.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for path in ccd.iterdir():
+                if CLIENT_ID.fullmatch(path.name) and clients.get(path.name, {}).get("protocol") != "openvpn":
+                    files[f"ccd/{path.name}"] = None
         for key, row in clients.items():
             if row["protocol"] == "openvpn":
-                self.write("ccd/" + key, f"ifconfig-push {NETWORKS['openvpn'][row['slot']]} 255.255.255.0\n")
+                files[f"ccd/{key}"] = f"ifconfig-push {NETWORKS['openvpn'][row['slot']]} 255.255.255.0\n"
+        return files
+
+    def read_managed_file(self, name):
+        try:
+            return read_text(self.directory / name)
+        except FileNotFoundError:
+            return None
+
+    def write_managed_file(self, name, value):
+        if value is None:
+            (self.directory / name).unlink(missing_ok=True)
+        else:
+            self.write(name, value)
+
+    def publish_files(self, files, written):
+        if self.demo:
+            return
+        for name, value in files.items():
+            previous = self.read_managed_file(name)
+            if value != previous:
+                self.write_managed_file(name, value)
+                written.append((name, previous, value))
+
+    def restore_files(self, written):
+        failed = []
+        for name, previous, value in reversed(written):
+            try:
+                if self.read_managed_file(name) != value:
+                    raise p.Problem("VPN file changed after it was written")
+                self.write_managed_file(name, previous)
+            except MUTATION_FAILURES:
+                LOGGER.exception("Could not restore a managed VPN file: %s", name)
+                failed.append(name)
+        return failed
+
+    def service_state(self, kind):
+        if self.demo:
+            configured = kind in self.state["gateway"].get("protocols", [])
+            return configured, "enabled" if configured else "disabled"
+        unit = f"paqet-game-{kind}.service"
+        active = p.systemctl("is-active", unit, required=False).returncode == 0
+        enabled = p.systemctl("is-enabled", unit, required=False).stdout.strip()
+        return active, enabled
+
+    def restore_gateway_services(self, touched, previous_states, written):
+        failed = []
+        for kind in reversed(touched):
+            active, _ = previous_states[kind]
+            if not active:
+                try:
+                    self.service(kind, "stop")
+                except MUTATION_FAILURES:
+                    LOGGER.exception("Could not stop the newly started %s gateway", kind)
+                    failed.append(kind)
+        # WireGuard needs its current configuration to shut down cleanly.
+        # Keep the new files available if stopping a gateway failed.
+        if failed:
+            return failed
+
+        failed = self.restore_files(written)
+        if failed:
+            return failed
+        for kind in reversed(touched):
+            active, enabled = previous_states[kind]
+            try:
+                _, current_enablement = self.service_state(kind)
+                if enabled != current_enablement:
+                    if enabled == "enabled-runtime":
+                        self.service(kind, "disable")
+                        if not self.demo:
+                            p.systemctl("enable", "--runtime", f"paqet-game-{kind}.service")
+                    else:
+                        self.service(kind, "enable" if enabled == "enabled" else "disable")
+                if active:
+                    self.service(kind, "start")
+            except MUTATION_FAILURES:
+                LOGGER.exception("Could not restore the systemd state of the %s gateway", kind)
+                failed.append(kind)
+        return failed
 
     def check_resources(self, protocols):
         if self.demo:
@@ -257,36 +296,38 @@ verb 3
 
     def apply_gateway(self, gateway):
         protocols = gateway["protocols"]
-        previous = self.state["gateway"]
-        clients = self.state["clients"]
-        prior = previous.get("protocols", [])
+        prior = self.state["gateway"].get("protocols", [])
         self.check_resources(protocols)
-        changed = []
+        clients = self.state["clients"]
+        files = {}
+        for kind in protocols:
+            if kind == "wireguard" and "wg_private" not in gateway:
+                gateway["wg_private"], gateway["wg_public"] = wireguard_keys()
+            if kind == "openvpn":
+                ensure_openvpn_keys(gateway)
+            files.update(self.protocol_files(kind, gateway, clients))
+
+        removed = [kind for kind in prior if kind not in protocols]
+        previous_states = {kind: self.service_state(kind) for kind in [*protocols, *removed]}
+        touched, written = [], []
         try:
+            self.publish_files(files, written)
             for kind in protocols:
-                if kind == "wireguard" and "wg_private" not in gateway:
-                    gateway["wg_private"], gateway["wg_public"] = wireguard_keys()
-                if kind == "openvpn":
-                    self.openvpn_keys(gateway)
-                    self.prepare_openvpn(gateway, clients)
-                self.write(*self.gateway_config(kind, gateway, clients))
+                touched.append(kind)
                 if kind not in prior:
-                    changed.append(kind)
                     self.service(kind, "enable")
                 self.service(kind, "start")
-            for kind in set(prior) - set(protocols):
-                changed.append(kind)
+                if not self.demo and not self.service_state(kind)[0]:
+                    raise p.Problem("سرویس VPN پس از راه‌اندازی فعال نشد.")
+            for kind in removed:
+                touched.append(kind)
                 self.service(kind, "disable")
                 self.service(kind, "stop")
             self.commit({**self.state, "gateway": gateway})
-        except (p.Problem, OSError, subprocess.SubprocessError):
-            for kind in reversed(changed):
-                if kind in prior:
-                    self.service(kind, "enable")
-                    self.service(kind, "start")
-                else:
-                    self.service(kind, "disable")
-                    self.service(kind, "stop")
+        except MUTATION_FAILURES as error:
+            failed = self.restore_gateway_services(touched, previous_states, written)
+            if failed:
+                raise p.Problem("بازگرداندن وضعیت قبلی گیرندهٔ VPN کامل نشد. گزارش سرویس را بررسی کنید.") from error
             raise
         return self.view()
 
@@ -347,15 +388,19 @@ verb 3
         return self.view()
 
     def apply_ingress(self, current, config, name, state, changed):
+        proposed = {**self.state, "ingress": state}
         updated = yaml.safe_dump(config, sort_keys=False)
         if changed:
             self.manager.replace_config(name, {"yaml": updated, "revision": current["revision"]})
         try:
-            self.commit({**self.state, "ingress": state})
-        except OSError:
+            self.commit(proposed)
+        except MUTATION_FAILURES as error:
             if changed:
-                latest = self.manager.full_config(name)
-                self.manager.replace_config(name, {"yaml": current["yaml"], "revision": latest["revision"]})
+                try:
+                    self.manager.replace_config(name, {"yaml": current["yaml"], "revision": revision(updated)})
+                except MUTATION_FAILURES:
+                    LOGGER.exception("Could not restore Paqet forwards after VPN ingress state write failed")
+                    raise p.Problem("ثبت ورودی انجام نشد و بازگشت فورواردهای تونل نیاز به بررسی دارد.") from error
             raise
 
     def disconnect(self):
@@ -398,35 +443,10 @@ verb 3
         port = p.number(data.get("port") or PORTS[kind], 1024, 65535, "پورت UDP ورودی")
         dns = public_endpoint(data.get("dns") or DEFAULT_DNS)
         routes = profile_routes(data, relays=self.current_sdr_routes(data.get("game")) if data.get("routing") == "sdr" else None)
-        ip = NETWORKS[kind][slot]
-        test = str(NETWORKS[kind][1])
-        if kind == "wireguard":
-            secret, public = wireguard_keys()
-            allowed = routes if routes == ["0.0.0.0/0"] else [*routes, test + "/32", dns + "/32"]
-            text = (f"[Interface]\nPrivateKey = {secret}\nAddress = {ip}/32\nDNS = {dns}\nMTU = {MTU}\n\n"
-                    f"[Peer]\nPublicKey = {gateway['wg_public']}\nEndpoint = {endpoint}:{port}\n"
-                    f"AllowedIPs = {', '.join(allowed)}\nPersistentKeepalive = 25\n")
-            return public, text, "conf"
-        private = ec.generate_private_key(ec.SECP256R1())
-        ca_key = serialization.load_pem_private_key(gateway["ca_key"].encode(), password=None)
-        cert = certificate(private, key, issuer=x509.load_pem_x509_certificate(gateway["ca"].encode()),
-                           signing_key=ca_key, usage=ExtendedKeyUsageOID.CLIENT_AUTH)
-        lines = ["client", "dev tun", "proto udp4", f"remote {endpoint} {port}", "nobind",
-                 "persist-key", "persist-tun", "remote-cert-tls server", "verify-x509-name paqet-gaming name",
-                 "tls-version-min 1.2", "data-ciphers AES-128-GCM:AES-256-GCM:CHACHA20-POLY1305",
-                 "allow-compression no", f"tun-mtu {MTU}", "mssfix 1250", f"dhcp-option DNS {dns}"]
-        if routes == ["0.0.0.0/0"]:
-            lines.append("redirect-gateway def1")
-        else:
-            for route in [*routes, dns + "/32"]:
-                network = ipaddress.IPv4Network(route)
-                lines.append(f"route {network.network_address} {network.netmask}")
-        for tag, value in (("ca", gateway["ca"]), ("cert", cert), ("key", pem_key(private)), ("tls-crypt", gateway["tls_crypt"])):
-            lines.append(f"<{tag}>\n{value}</{tag}>")
-        return "", "\n".join(lines) + "\n", "ovpn"
+        return client_profile(kind, gateway, endpoint, port, dns, routes, slot, key)
 
     def update_wireguard_peer(self, public, *, slot=None):
-        if self.demo or not self.services().get("wireguard"):
+        if self.demo:
             return
         command = ("remove",) if slot is None else ("allowed-ips", str(NETWORKS["wireguard"][slot]) + "/32")
         p.run("wg", "set", "paqetwg", "peer", public, *command)
@@ -460,31 +480,40 @@ verb 3
         self.apply_clients(clients, key, row, revoke=True)
         return self.view()
 
+    def restart_gateway(self, kind):
+        self.service(kind, "restart")
+        if not self.demo and not self.service_state(kind)[0]:
+            raise p.Problem("سرویس VPN پس از راه‌اندازی مجدد فعال نشد.")
+
     def apply_clients(self, clients, key, row, *, revoke):
         kind = row["protocol"]
         gateway = self.state["gateway"]
-        previous = self.state["clients"]
-
-        def update_files(table):
-            if kind == "wireguard":
-                self.write(*self.gateway_config(kind, gateway, table))
-            else:
-                self.prepare_openvpn(gateway, table)
-
+        files = self.protocol_files(kind, gateway, clients, include_service_config=False)
         running = self.services().get(kind)
+        written = []
+        runtime_attempted = False
         try:
-            update_files(clients)
-            if kind == "wireguard":
+            self.publish_files(files, written)
+            if kind == "wireguard" and running:
+                runtime_attempted = True
                 self.update_wireguard_peer(row["public"], slot=None if revoke else row["slot"])
             elif revoke and running:
-                self.service(kind, "restart")
+                runtime_attempted = True
+                self.restart_gateway(kind)
             self.commit({**self.state, "clients": clients})
-        except (p.Problem, OSError, subprocess.SubprocessError):
-            update_files(previous)
-            if kind == "wireguard":
-                self.update_wireguard_peer(row["public"], slot=row["slot"] if revoke else None)
-            elif revoke and running:
-                self.service(kind, "restart")
+        except MUTATION_FAILURES as error:
+            failed = bool(self.restore_files(written))
+            if runtime_attempted:
+                try:
+                    if kind == "wireguard":
+                        self.update_wireguard_peer(row["public"], slot=row["slot"] if revoke else None)
+                    else:
+                        self.restart_gateway(kind)
+                except MUTATION_FAILURES:
+                    LOGGER.exception("Could not restore the running %s VPN configuration", kind)
+                    failed = True
+            if failed:
+                raise p.Problem("بازگرداندن وضعیت قبلی پروفایل VPN کامل نشد. گزارش سرویس را بررسی کنید.") from error
             raise
 
     def handshakes(self, services):
@@ -506,9 +535,9 @@ verb 3
         return wireguard, openvpn
 
     def view(self):
-        rows = self.manager.inventory()
         gateway = self.state["gateway"]
         ingress = self.state["ingress"]
+        rows = self.manager.inventory()
         tunnel = next((row for row in rows if row["name"] == ingress.get("tunnel")), {})
         running = self.services()
         wireguard, openvpn = self.handshakes(running)

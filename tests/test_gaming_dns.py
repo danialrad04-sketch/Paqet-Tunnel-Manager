@@ -50,6 +50,79 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
             await service.customer({"action": "toggle", "id": saved["id"]})
             self.assertIsNone(service.authorize("8.8.8.8"))
 
+    async def test_quota_persists_across_restart_and_resets_explicitly(self):
+        service = self.service
+        service.state["settings"] = self.settings
+        data = {"action": "save", "label": "Metered", "addresses": ["8.8.8.8"], "days": 7,
+                "quota_bytes": 100, "access": ["doh", "https"]}
+        key = (await service.customer(data))["customers"][0]["id"]
+        service = gaming.GamingDNS(service.file.parent, self.loop)
+        self.assertIsNone(service.authorize("8.8.8.8", channel="dns"))
+        self.assertEqual(service.authorize("8.8.8.8", channel="doh"), key)
+        self.assertTrue(service.consume_usage(key, "doh", 37, query=True))
+        self.assertFalse(service.consume_usage(key, "https", 64))
+        self.assertTrue(service.consume_usage(key, "https", 63))
+        await service.stop()
+
+        service = gaming.GamingDNS(service.file.parent, self.loop)
+        self.assertIsNone(service.authorize("8.8.8.8", channel="doh"))
+        renewed = (await service.customer({**data, "id": key, "days": 30}))["customers"][0]
+        self.assertEqual(renewed["status"], "exhausted")
+        self.assertEqual(renewed["usage"]["bytes"], 100)
+        self.assertEqual(renewed["usage"]["queries"], 1)
+        self.assertEqual(renewed["usage"]["remaining_bytes"], 0)
+        reset = (await service.customer({**data, "id": key, "days": "", "reset_usage": True}))["customers"][0]
+        self.assertEqual(reset["status"], "active")
+        self.assertEqual(reset["usage"]["remaining_bytes"], 100)
+        self.assertEqual(reset["expires"], renewed["expires"])
+        await service.stop()
+        service = gaming.GamingDNS(service.file.parent, self.loop)
+        self.assertEqual(service.authorize("8.8.8.8", channel="doh"), key)
+        self.assertEqual((await service.view())["customers"][0]["usage"]["bytes"], 0)
+
+    async def test_unreadable_meter_blocks_finite_quota_and_preserves_legacy_access(self):
+        service = self.service
+        service.state["settings"] = self.settings
+        for label, ip, limit in [("Metered", "8.8.8.8", 100), ("Unlimited", "1.1.1.1", None)]:
+            await service.customer({"action": "save", "label": label, "addresses": [ip], "days": 7, "quota_bytes": limit})
+        service.usage.path.write_text("invalid")
+        with self.assertLogs("dns_subscribers", "WARNING"):
+            service = gaming.GamingDNS(service.file.parent, self.loop)
+        view = await service.view()
+        self.assertTrue(view["accounting"]["error"])
+        self.assertIsNone(service.authorize("8.8.8.8", channel="dns"))
+        legacy = service.authorize("1.1.1.1", channel="dns")
+        self.assertIsNotNone(legacy)
+        self.assertTrue(service.consume_usage(legacy, "dns", 40))
+        await service.stop()
+        self.assertEqual(service.usage.path.read_text(), "invalid")
+
+    async def test_subscriber_packages_and_direct_rule_are_respected(self):
+        service = self.service
+        service.state["settings"] = {**self.settings, "mode": "entry", "dns_path": "split", "link_port": 24553,
+                                     "services": ["playstation", "steam"], "custom_https": True,
+                                     "game_rules": [{"host": "voice.example.org", "port": 30000},
+                                                    {"host": "id.playstation.com", "port": 30001}]}
+        key = (await service.customer({"action": "save", "label": "Scoped", "addresses": ["8.8.8.8"], "days": 7,
+                                       "packages": ["playstation"]}))["customers"][0]["id"]
+        state = service.state
+        settings = state["settings"]
+        record = dns.rdatatype.A
+        self.assertEqual(service.dns_path("id.playstation.com", record, settings, key), "rewrite")
+        self.assertEqual((await service.inspect_dns("id.playstation.com", "A", key))["addresses"], ["8.8.4.4"])
+        self.assertEqual(service.dns_path("store.steampowered.com", record, settings, key), "dns-direct")
+        self.assertEqual(service.dns_path("voice.example.org", record, settings, key), "dns-direct")
+        self.assertFalse(service.customer_game("voice.example.org", settings, key))
+        state["policy"] = [["playstation", "direct", "exact", "id.playstation.com"]]
+        self.assertEqual(service.dns_path("id.playstation.com", record, settings, key), "dns-direct")
+        self.assertFalse(service.customer_game("id.playstation.com", settings, key))
+        with self.assertRaises(gaming.p.Problem):
+            await service.inspect_dns("id.playstation.com", "A", "unknown")
+        self.assertEqual(service.import_snapshot(service.snapshot())["customers"][key]["packages"], ["playstation"])
+        state["customers"][key]["packages"] = ["unknown"]
+        with self.assertRaises(gaming.p.Problem):
+            service.import_snapshot(service.snapshot())
+
     async def test_dns_over_udp_and_tcp(self):
         service, address = self.service, "127.0.0.1"
         service.dns_port, service.tls_port = free_port(), free_port()
@@ -66,7 +139,8 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.setblocking(False)
             await self.loop.sock_sendto(sock, payload, (address, service.dns_port))
-            answer = dns.message.from_wire(await asyncio.wait_for(self.loop.sock_recv(sock, 1232), 1))
+            udp = await asyncio.wait_for(self.loop.sock_recv(sock, 1232), 1)
+            answer = dns.message.from_wire(udp)
             self.assertEqual(answer.answer[0][0].address, self.settings["address"])
 
         reader, writer = await asyncio.open_connection(address, service.dns_port)
@@ -81,6 +155,10 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
         finally:
             writer.close()
             await writer.wait_closed()
+
+        usage = (await service.view())["customers"][0]["usage"]
+        self.assertEqual(usage["channels"]["dns"], len(payload) + len(udp) + len(packet) + size)
+        self.assertEqual(usage["queries"], 2)
 
         await service.customer({"action": "toggle", "id": "test"})
         reader, writer = await asyncio.open_connection(address, service.dns_port)
@@ -176,6 +254,8 @@ class GamingDNSTest(unittest.IsolatedAsyncioTestCase):
                 writer.close()
                 await writer.wait_closed()
         self.assertEqual(seen, [allowed])
+        usage = (await service.view())["customers"][0]["usage"]
+        self.assertEqual(usage["channels"]["https"], len(allowed) + len(b"response"))
 
     async def test_entry_routes_dns_and_https_to_authenticated_origin(self):
         address = "127.0.0.1"

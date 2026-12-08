@@ -104,7 +104,7 @@ def parse_query(data):
     return query
 
 
-async def pipe(left, right, remaining):
+async def pipe(left, right, remaining, *, consume=None):
     async def pump(source, destination):
         while (limit := remaining()) > 0:
             chunk = await asyncio.wait_for(source.read(32768), min(120, limit))
@@ -112,6 +112,8 @@ async def pipe(left, right, remaining):
                 break
             if remaining() <= 0:
                 return
+            if consume is not None and not consume(len(chunk)):
+                raise ConnectionError("subscriber usage limit reached")
             destination.write(chunk)
             await asyncio.wait_for(destination.drain(), 30)
         if destination.can_write_eof():
@@ -137,7 +139,7 @@ class DatagramDNS(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, client):
-        profile = self.service.authorize(client[0])
+        profile = self.service.authorize(client[0], channel="dns")
         if profile and len(data) <= UDP_LIMIT and self.service.work < MAX_WORK:
             self.service.work += 1
             asyncio.create_task(self.respond(data, client, profile))
@@ -148,7 +150,8 @@ class DatagramDNS(asyncio.DatagramProtocol):
             if (
                 response
                 and not self.transport.is_closing()
-                and self.service.authorize(client[0], rate=False) == profile
+                and self.service.authorize(client[0], rate=False, channel="dns") == profile
+                and self.service.consume_usage(profile, "dns", len(data) + len(response), query=True)
             ):
                 self.transport.sendto(response, client)
         except OSError:

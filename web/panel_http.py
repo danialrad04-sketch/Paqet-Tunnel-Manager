@@ -366,7 +366,7 @@ class Panel(BaseHTTPRequestHandler):
                 result = self.dns_support_report(service)
             case "inspect-dns":
                 result = service.call(
-                    "inspect_dns", data.get("host"), data.get("kind", "A")
+                    "inspect_dns", data.get("host"), data.get("kind", "A"), data.get("customer")
                 )
             case "clear-cache":
                 result = service.call("clear_cache")

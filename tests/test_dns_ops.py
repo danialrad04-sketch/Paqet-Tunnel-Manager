@@ -87,6 +87,8 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
             client.setblocking(False)
             await self.loop.sock_sendto(client, b"voice", ingress.get_extra_info("sockname"))
             self.assertEqual(await asyncio.wait_for(self.loop.sock_recv(client, 100), 2), b"voice")
+            usage = (await entry.view())["customers"][0]["usage"]
+            self.assertEqual(usage["channels"]["game"], 10)
             unavailable = asyncio.Event()
             async def no_receiver(reader, writer):
                 await unavailable.wait()
@@ -112,7 +114,6 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_https_node_sync_and_ingress_outage(self):
         import ssl
-        import socket
         import dns.asyncquery
         import dns.message
         import dns_ops
@@ -191,7 +192,13 @@ class OperationsTests(unittest.IsolatedAsyncioTestCase):
         service.index["127.0.0.1"] = self.key
         response = await exchange(request)
         self.assertIn(b"200 OK", response)
-        self.assertEqual(dns.message.from_wire(response.split(b"\r\n\r\n", 1)[1]).answer[0][0].address, "1.1.1.1")
+        payload = response.split(b"\r\n\r\n", 1)[1]
+        self.assertEqual(dns.message.from_wire(payload).answer[0][0].address, "1.1.1.1")
+        usage = (await service.view())["customers"][0]["usage"]
+        self.assertEqual(usage["channels"]["doh"], len(query) + len(payload))
+        service.state["customers"][self.key]["quota_bytes"] = usage["bytes"] + 1
+        self.assertIn(b"403 Forbidden", await exchange(request))
+        self.assertEqual((await service.view())["customers"][0]["usage"]["bytes"], usage["bytes"])
         await service.customer({"action": "revoke", "id": self.key})
         self.assertIn(b"403 Forbidden", await exchange(request))
         self.assertNotIn(urls["doh"].encode(), await exchange(f"GET {path} HTTP/1.1\r\n\r\n".encode()))

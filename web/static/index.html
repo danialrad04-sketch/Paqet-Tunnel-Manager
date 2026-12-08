@@ -353,24 +353,81 @@
           </article>
         </section>
         <section class="dns-view" id="dns-view-customers" data-dns-view="customers" hidden>
-            <article class="card">
-              <div class="card-head"><div><h2>دسترسی مشتریان</h2><p class="muted">صدور و تمدید اشتراک پایانه‌ها بر اساس IPv4 عمومی</p></div><button type="button" class="btn outline sm" id="dns-add"><span data-icon="plus"></span>افزودن مشتری</button></div>
-              <div class="card-body">
-                <p class="muted" id="dns-delivery-help" hidden>برای کپی لینک مشتری، دامنهٔ ثبت IP را در تنظیمات DNS فعال کنید.</p>
-                <div class="dns-customer-tools">
-                  <label class="field">جست‌وجوی مشتری<input id="dns-customer-search" type="search" placeholder="نام یا IP" autocomplete="off"></label>
-                  <label class="field">وضعیت<select id="dns-customer-filter"><option value="">همه</option><option value="active">فعال</option><option value="expiring">انقضا تا سه روز</option><option value="expired">منقضی</option><option value="paused">تعلیق‌شده</option></select></label>
-                </div>
-                <ul id="dns-customers" class="admin-list"></ul>
-                <p class="muted" id="dns-empty">هنوز مشتری ثبت نشده است.</p>
+          <header class="subscriber-hero">
+            <div class="subscriber-hero-title">
+              <span class="subscriber-symbol" data-icon="layers" aria-hidden="true"></span>
+              <div><h2>اشتراک‌های مشتریان</h2><p>صدور، تمدید و کنترل دسترسی سرویس گیمینگ</p></div>
+            </div>
+            <div class="subscriber-actions">
+              <button type="button" class="btn outline" id="dns-customer-refresh"><span data-icon="refresh"></span>به‌روزرسانی</button>
+              <button type="button" class="btn primary" id="dns-add"><span data-icon="plus"></span>اشتراک جدید</button>
+            </div>
+          </header>
+          <dl class="subscriber-metrics">
+            <div><dt><span data-icon="shield"></span>اشتراک فعال</dt><dd id="dns-sub-active">—</dd></div>
+            <div><dt><span data-icon="history"></span>انقضا تا سه روز</dt><dd id="dns-sub-expiring">—</dd></div>
+            <div><dt><span data-icon="alert"></span>حجم تمام‌شده</dt><dd id="dns-sub-exhausted">—</dd></div>
+            <div><dt><span data-icon="activity"></span>مصرف ثبت‌شدهٔ این ورودی</dt><dd id="dns-sub-used">—</dd></div>
+          </dl>
+          <p class="subscriber-notice" id="dns-customer-replica" hidden>برای تغییر اشتراک‌ها وارد پنل ورودی اصلی شوید.</p>
+          <p class="subscriber-notice" id="dns-customer-meter" role="status" hidden></p>
+          <article class="card subscriber-catalog" aria-labelledby="dns-customer-heading">
+            <div class="card-head"><h3 id="dns-customer-heading">فهرست اشتراک‌ها</h3><span class="muted" id="dns-customer-count" aria-live="polite"></span></div>
+            <div class="card-body">
+              <div class="dns-customer-tools">
+                <label class="field">جست‌وجوی مشتری<input id="dns-customer-search" type="search" placeholder="نام مشتری یا IP" autocomplete="off"></label>
+                <label class="field">وضعیت<select id="dns-customer-filter"><option value="">همهٔ وضعیت‌ها</option><option value="active">فعال</option><option value="expiring">انقضا تا سه روز</option><option value="exhausted">حجم تمام‌شده</option><option value="meter-unavailable">اختلال ثبت مصرف</option><option value="expired">منقضی</option><option value="paused">تعلیق‌شده</option></select></label>
+                <label class="field">پلن<select id="dns-customer-plan"><option value="">همهٔ پلن‌ها</option></select></label>
+                <label class="field">مرتب‌سازی<select id="dns-customer-sort"><option value="expiry">نزدیک‌ترین انقضا</option><option value="usage">بیشترین مصرف</option><option value="name">نام مشتری</option></select></label>
               </div>
-            </article>
+              <ul id="dns-customers" class="subscriber-grid" role="list"></ul>
+              <template id="dns-customer-template">
+                <li class="subscriber-card">
+                  <div class="subscriber-card-head">
+                    <span class="subscriber-symbol" data-icon="shield" aria-hidden="true"></span>
+                    <div class="subscriber-identity"><h4 data-value="name" dir="auto"></h4><small data-value="plan"></small></div>
+                    <span class="subscriber-state" data-value="status"></span>
+                  </div>
+                  <dl class="subscriber-facts">
+                    <div><dt>زمان باقی‌مانده</dt><dd data-value="time"></dd><dd><time data-value="expiry"></time></dd></div>
+                    <div><dt>پاسخ DNS و DoH</dt><dd data-value="queries"></dd><dd data-value="last-seen"></dd></div>
+                  </dl>
+                  <div class="subscriber-volume">
+                    <div><span>حجم مصرف‌شده</span><strong data-value="used"></strong></div>
+                    <progress aria-label="نسبت حجم مصرف‌شده به سقف اشتراک" max="100" value="0" hidden></progress>
+                    <div><small data-value="limit"></small><small data-value="remaining"></small></div>
+                  </div>
+                  <p class="subscriber-ips" data-value="addresses"></p>
+                  <p class="subscriber-access" data-value="access"></p>
+                  <details class="subscriber-routing">
+                    <summary>جزئیات مسیر و مصرف</summary>
+                    <p data-value="packages"></p><dl data-value="channels"></dl>
+                  </details>
+                  <div class="subscriber-card-actions">
+                    <button class="btn outline" type="button" data-action="edit">ویرایش و تمدید</button>
+                    <button class="btn outline" type="button" data-action="deliver">کپی لینک</button>
+                    <details class="subscriber-menu">
+                      <summary class="btn ghost" data-action="menu">مدیریت</summary>
+                      <div>
+                        <button class="btn ghost" type="button" data-action="toggle"></button>
+                        <button class="btn ghost" type="button" data-action="revoke">ابطال لینک‌های دسترسی</button>
+                        <button class="btn ghost" type="button" data-action="delete">حذف اشتراک</button>
+                      </div>
+                    </details>
+                  </div>
+                </li>
+              </template>
+              <p class="subscriber-empty" id="dns-empty">در حال بارگیری اشتراک‌ها…</p>
+            </div>
+          </article>
+          <p class="muted subscriber-footnote" id="dns-delivery-help" hidden>برای تحویل لینک فعال‌سازی، دامنهٔ ثبت IP را در تنظیمات DNS فعال کنید.</p>
         <details class="card route-help">
           <summary>راهنمای تحویل سرویس به مشتری</summary>
           <ol class="card-body dns-guide">
             <li>IPv4 عمومی اتصال مشتری را ثبت کنید. اگر اینترنت یا IP او عوض شد، نشانی تازه را در همین پنل وارد کنید.</li>
             <li>از کارت مشتری لینک فعال‌سازی را کپی و خصوصی ارسال کنید. آدرس‌های DNS، ثبت IP، آزمون اتصال و راهنمای دستگاه در همان لینک هستند.</li>
             <li>ورود یا فروشگاه بازی موردنظر را آزمایش کنید. دروازه فقط ترافیک HTTPS دامنه‌های انتخابی را عبور می‌دهد. دامنه و پورت بازی‌هایی که مسیر UDP اختصاصی دارند را جداگانه آزمایش کنید.</li>
+            <li>سقف حجم در هر ورودی جداگانه محاسبه می‌شود و مجموع پیام‌های DNS و ترافیک عبوری HTTPS و UDP همان ورودی است.</li>
           </ol>
         </details>
         </section>
@@ -417,6 +474,7 @@
             <form id="dns-lookup" class="card-body form-grid">
               <label class="field">دامنهٔ بازی یا سایت<input name="host" required maxlength="253" dir="ltr" placeholder="store.steampowered.com"></label>
               <label class="field">نوع رکورد<select name="kind"><option value="A">IPv4 · A</option><option value="AAAA">IPv6 · AAAA</option></select></label>
+              <label class="field">قواعد اشتراک<select name="customer" id="dns-lookup-customer"><option value="">قواعد عمومی ورودی</option></select></label>
               <button type="submit" class="btn outline">بررسی پاسخ DNS</button>
               <p class="route-result wide" id="dns-lookup-result" role="status" hidden></p>
             </form>
@@ -869,12 +927,28 @@
     <div class="modal-head"><h2 id="dns-customer-title">دسترسی مشتری</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
     <div class="modal-body form-grid">
       <label class="field wide">نام مشتری<input name="label" maxlength="80" required></label>
-      <label class="field wide">پلن<select name="plan" id="dns-plan"></select></label>
-      <label class="field wide">IPهای عمومی<textarea name="addresses" rows="3" dir="ltr" placeholder="هر IPv4 در یک خط"></textarea><small class="muted">تا سه IPv4 عمومی. با فعال بودن ثبت خودکار، مشتری می‌تواند خودش IP را ثبت کند.</small></label>
-      <label class="field wide">مدت دسترسی یا تمدید به روز<input name="days" type="number" min="1" max="366" value="30" dir="ltr"><small class="muted">برای ویرایش فقط نام یا نشانی، هنگام ویرایش این فیلد را خالی بگذارید.</small></label>
+      <label class="field">پلن<select name="plan" id="dns-plan"></select></label>
+      <label class="field">مدت یا تمدید به روز<input name="days" type="number" min="1" max="366" value="30" dir="ltr"><small class="muted" id="dns-customer-days-help">اعتبار از زمان صدور شروع می‌شود.</small></label>
+      <label class="field">سقف مصرف (MiB)<input name="quota_mib" type="number" min="0.00000095367431640625" max="1048576" step="any" dir="ltr" placeholder="نامحدود"><small class="muted">برای حجم نامحدود خالی بگذارید. سقف برای هر ورودی است.</small></label>
+      <label class="field">IPهای عمومی<textarea name="addresses" rows="2" dir="ltr" placeholder="هر IPv4 در یک خط"></textarea><small class="muted">تا سه IPv4 عمومی</small></label>
+      <fieldset class="subscriber-fieldset wide">
+        <legend>دسترسی‌ها</legend>
+        <div class="subscriber-checks">
+          <label><input type="checkbox" name="access" value="dns" checked> DNS معمولی</label>
+          <label><input type="checkbox" name="access" value="doh" checked> DoH رمزنگاری‌شده</label>
+          <label><input type="checkbox" name="access" value="https" checked> مسیر HTTPS</label>
+          <label><input type="checkbox" name="access" value="game" checked> مسیر UDP بازی</label>
+        </div>
+      </fieldset>
+      <fieldset class="subscriber-fieldset wide">
+        <legend>بسته‌های مسیر</legend>
+        <label class="subscriber-check"><input type="checkbox" name="limit_packages"> محدود کردن مسیر به بسته‌های انتخابی</label>
+        <div id="dns-customer-packages" class="subscriber-checks subscriber-packages" hidden></div>
+      </fieldset>
+      <label class="subscriber-check subscriber-reset wide" id="dns-customer-reset" hidden><input type="checkbox" name="reset_usage"> پس از ذخیره، مصرف فعلی این اشتراک صفر شود</label>
       <p class="error wide" id="dns-customer-error" role="alert" hidden></p>
     </div>
-    <div class="modal-foot"><button type="button" class="btn outline" data-close>انصراف</button><button type="submit" class="btn primary">ذخیرهٔ دسترسی</button></div>
+    <div class="modal-foot"><button type="button" class="btn outline" data-close>انصراف</button><button type="submit" class="btn primary">ذخیرهٔ اشتراک</button></div>
   </form>
 </dialog>
 

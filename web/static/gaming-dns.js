@@ -1,4 +1,4 @@
-import { $, animateWorkspaceTabs, api, confirmAction, digits, downloadJson, jsonFile, listButton, listEntry, showError, toast } from "./ui.js";
+import { $, animateWorkspaceTabs, api, confirmAction, digits, downloadJson, icon, jsonFile, listButton, listEntry, showError, toast } from "./ui.js";
 import { openGameProfile, populateGameOptions } from "./game-vpn.js";
 
 let workspace;
@@ -266,9 +266,14 @@ function renderGamingDNS(data, updateSettings = false) {
     settings.enabled ? "شنونده در دسترس نیست" : "سرویس غیرفعال است";
   $("#dns-endpoint").textContent = origin ? "شنود خصوصی خارج · 127.0.0.1:" + settings.origin_port :
     settings.address ? "DNS مشتریان " + settings.address : "پس از راه‌اندازی، نشانی اتصال اینجا نمایش داده می‌شود.";
-  const count = customers.filter(customer => customer.enabled && !customer.expired).length;
+  const count = customers.filter(customer => customer.status === "active").length;
   $("#dns-count").hidden = origin;
   $("#dns-count").textContent = digits.format(count) + " اشتراک فعال";
+  const lookup = $("#dns-lookup-customer");
+  const selectedCustomer = lookup.value;
+  lookup.replaceChildren(new Option("قواعد عمومی ورودی", ""),
+    ...customers.map(row => new Option(row.label, row.id)));
+  lookup.value = customers.some(row => row.id === selectedCustomer) ? selectedCustomer : "";
   if (updateSettings) {
     for (const key of ["bind", "address", "upstream", "activation_domain", "link_port"]) dnsSettings.elements[key].value = settings[key] ?? "";
     dnsSettings.elements.dns_path.value = settings.dns_path || "tunnel";
@@ -340,44 +345,145 @@ function renderGamingDNS(data, updateSettings = false) {
   renderDNSCustomers(data);
 }
 
-function renderDNSCustomers(data) {
-  const {customers} = data;
-  const rows = $("#dns-customers");
-  rows.replaceChildren();
-  const query = $("#dns-customer-search").value.toLocaleLowerCase("fa").trim();
-  const match = $("#dns-customer-filter").value;
-  const now = Date.now() / 1000;
-  $("#dns-empty").textContent = customers.length ? "مشتری‌ای با این جست‌وجو پیدا نشد." : "هنوز مشتری ثبت نشده است.";
-  $("#dns-delivery-help").hidden = Boolean(data.activation || !customers.length || data.ops?.replica);
-  for (const row of customers) {
-    const status = !row.enabled ? "تعلیق‌شده" : row.expired ? "منقضی" : "فعال";
-    const addresses = [...new Set([...row.addresses, row.activation_ip].filter(Boolean))];
-    const expiring = row.enabled && !row.expired && row.expires <= now + 3 * 86400;
-    const matchesStatus = !match || ({active:row.enabled && !row.expired, expiring, expired:row.expired, paused:!row.enabled})[match];
-    if (!matchesStatus || ![row.label, ...addresses].join(" ").toLocaleLowerCase("fa").includes(query)) continue;
-    const line = listEntry(rows, row.label + " · " + status, addresses.join("، ") || "در انتظار ثبت IP");
-    const stats = document.createElement("small");
-    stats.className = "muted";
-    stats.textContent = (data.plans?.[row.plan]?.[0] || "سفارشی") + " · اعتبار تا " + new Date(row.expires * 1000).toLocaleDateString("fa-IR") +
-      " · " + digits.format(row.queries) + " پاسخ از زمان راه‌اندازی";
-    line.append(stats);
-    listButton(line, "ویرایش یا تمدید", async () => openDNSCustomer(row));
-    listButton(line, row.enabled ? "تعلیق" : "فعال‌سازی", async () => changeDNSCustomer("toggle", row));
-    if (data.activation) listButton(line, "ابطال لینک ثبت و DoH", async () => {
-      if (await confirmAction("لینک‌های تحویل‌شده به این مشتری باطل شوند؟", {ok:"ابطال", danger:true})) await changeDNSCustomer("revoke", row);
-    });
-    if (data.activation && !data.ops?.replica && row.enabled && !row.expired) {
-      listButton(line, "کپی لینک فعال‌سازی", async () => copyDNSActivation(row));
-    }
-    listButton(line, "حذف", async () => {
-      if (await confirmAction("دسترسی این مشتری حذف شود؟", {ok:"حذف", danger:true})) await changeDNSCustomer("delete", row);
-    });
-  }
-  $("#dns-empty").hidden = rows.children.length > 0;
+const accessNames = {dns:"DNS معمولی", doh:"DoH", https:"HTTPS", game:"UDP بازی"};
+const subscriberStates = {active:"فعال", expiring:"انقضای نزدیک", exhausted:"حجم تمام‌شده",
+  "meter-unavailable":"اختلال ثبت مصرف", expired:"منقضی", paused:"تعلیق‌شده"};
+const shortDate = new Intl.DateTimeFormat("fa-IR", {dateStyle:"medium"});
+const volumeNumber = new Intl.NumberFormat("fa-IR", {maximumFractionDigits:1});
+const MIB = 1024 ** 2;
+
+function formatVolume(bytes) {
+  const units = ["بایت", "KiB", "MiB", "GiB", "TiB"];
+  const order = bytes ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
+  return volumeNumber.format(bytes / 1024 ** order) + " " + units[order];
 }
-$("#dns-customer-search").oninput = $("#dns-customer-filter").onchange = () => {
-  if (dnsReport) renderDNSCustomers(dnsReport);
-};
+
+function timeLeft(seconds) {
+  if (seconds <= 0) return "به پایان رسیده";
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor(seconds % 86400 / 3600);
+  if (days) return digits.format(days) + " روز" + (hours ? " و " + digits.format(hours) + " ساعت" : "");
+  if (hours) return digits.format(hours) + " ساعت";
+  return digits.format(Math.ceil(seconds / 60)) + " دقیقه";
+}
+
+function subscriberCard(row, data, packageNames, opened) {
+  const card = $("#dns-customer-template").content.firstElementChild.cloneNode(true);
+  const value = name => card.querySelector(`[data-value="${name}"]`);
+  const button = name => card.querySelector(`[data-action="${name}"]`);
+  const {usage, quota_bytes: limit, expires} = row;
+  const status = row.expiring ? "expiring" : row.status;
+  const end = new Date(expires * 1000);
+  card.dataset.customerId = row.id;
+  card.dataset.status = status;
+  card.querySelector(".subscriber-symbol").innerHTML = icon("shield");
+  value("name").textContent = row.label;
+  value("plan").textContent = data.plans[row.plan]?.[0] || data.plans.custom[0];
+  value("status").textContent = subscriberStates[status];
+  value("time").textContent = timeLeft(row.remaining_seconds);
+  value("expiry").dateTime = end.toISOString();
+  value("expiry").textContent = shortDate.format(end);
+  value("queries").textContent = usage.available ? digits.format(usage.queries) : "—";
+  value("last-seen").textContent = usage.last_seen ? "آخرین مصرف «" + shortDate.format(usage.last_seen * 1000) + "»" : "بدون مصرف ثبت‌شده";
+  value("used").textContent = usage.available ? formatVolume(usage.bytes) : "—";
+  value("limit").textContent = limit === null ? "حجم نامحدود" : "سقف " + formatVolume(limit);
+  value("remaining").textContent = limit !== null && usage.available ? formatVolume(usage.remaining_bytes) + " باقی‌مانده" : "";
+  const progress = card.querySelector("progress");
+  progress.hidden = limit === null || !usage.available;
+  if (!progress.hidden) progress.value = Math.min(100, 100 * usage.bytes / limit);
+  const addresses = subscriberAddresses(row);
+  value("addresses").textContent = addresses.length ? "IP ثبت‌شده · " : "بدون IP ثبت‌شده";
+  addresses.forEach((address, index) => {
+    const ip = document.createElement("bdi");
+    ip.textContent = address;
+    if (index) value("addresses").append("، ");
+    value("addresses").append(ip);
+  });
+  value("access").textContent = row.access.length ? row.access.map(key => accessNames[key]).join(" · ") : "دسترسی غیرفعال";
+  value("packages").textContent = row.packages === null ? "همهٔ مسیرهای فعال سرویس" :
+    row.packages.length ? row.packages.map(key => packageNames.get(key) || key).join("، ") : "بدون بستهٔ مسیر";
+  for (const [channel, label] of Object.entries(accessNames)) {
+    const detail = document.createElement("div");
+    const term = document.createElement("dt");
+    const amount = document.createElement("dd");
+    term.textContent = label;
+    amount.textContent = usage.available ? formatVolume(usage.channels[channel]) : "—";
+    detail.append(term, amount);
+    value("channels").append(detail);
+  }
+  card.querySelector(".subscriber-routing").open = Boolean(opened?.routing);
+  card.querySelector(".subscriber-menu").open = Boolean(opened?.menu);
+  card.querySelector(".subscriber-card-actions").hidden = Boolean(data.ops?.replica);
+  button("edit").onclick = () => openDNSCustomer(row);
+  button("deliver").hidden = !data.activation || !row.enabled || row.expired;
+  button("deliver").onclick = () => copyDNSActivation(row);
+  button("toggle").textContent = row.enabled ? "تعلیق اشتراک" : "فعال‌سازی اشتراک";
+  button("toggle").onclick = () => changeDNSCustomer("toggle", row);
+  button("revoke").hidden = !data.activation;
+  button("revoke").onclick = async () => {
+    if (await confirmAction("لینک‌های تحویل‌شده به این مشتری باطل شوند؟", {ok:"ابطال", danger:true})) await changeDNSCustomer("revoke", row);
+  };
+  button("delete").onclick = async () => {
+    if (await confirmAction("اشتراک و آمار مصرف این مشتری حذف شود؟", {ok:"حذف", danger:true})) await changeDNSCustomer("delete", row);
+  };
+  return card;
+}
+
+function subscriberAddresses(row) {
+  return [...new Set([...row.addresses, row.activation_ip].filter(Boolean))];
+}
+
+function renderDNSCustomers(data) {
+  const {customers, plans, accounting} = data;
+  const rows = $("#dns-customers");
+  const planFilter = $("#dns-customer-plan");
+  if (planFilter.options.length === 1) {
+    for (const [key, plan] of Object.entries(plans)) planFilter.add(new Option(plan[0], key));
+  }
+  const query = $("#dns-customer-search").value.trim().toLocaleLowerCase("fa");
+  const status = $("#dns-customer-filter").value;
+  const sort = $("#dns-customer-sort").value;
+  const selected = customers.filter(row => (!status || (status === "expiring" ? row.expiring : row.status === status))
+    && (!planFilter.value || (row.plan || "custom") === planFilter.value)
+    && [row.label, ...subscriberAddresses(row)].join(" ").toLocaleLowerCase("fa").includes(query));
+  const ordering = {expiry:(a, b) => a.expires - b.expires, usage:(a, b) => b.usage.bytes - a.usage.bytes,
+    name:(a, b) => a.label.localeCompare(b.label, "fa")};
+  selected.sort(ordering[sort]);
+  const opened = new Map([...rows.children].map(card => [card.dataset.customerId, {
+    routing:card.querySelector(".subscriber-routing").open, menu:card.querySelector(".subscriber-menu").open,
+  }]));
+  const focus = document.activeElement;
+  const focusedCard = focus?.closest(".subscriber-card");
+  const packageNames = new Map(data.services.map(item => [item.id, item.label]));
+  packageNames.set("custom", "مسیرهای سفارشی");
+  rows.replaceChildren(...selected.map(row => subscriberCard(row, data, packageNames, opened.get(row.id))));
+  if (focusedCard) {
+    const nextCard = [...rows.children].find(card => card.dataset.customerId === focusedCard.dataset.customerId);
+    const replacement = focus.dataset.action ? nextCard?.querySelector(`[data-action="${focus.dataset.action}"]`) :
+      nextCard?.querySelector(".subscriber-routing summary");
+    (replacement?.hidden === false ? replacement : $("#dns-customer-search")).focus({preventScroll:true});
+  }
+  $("#dns-sub-active").textContent = digits.format(customers.filter(row => row.status === "active").length);
+  $("#dns-sub-expiring").textContent = digits.format(customers.filter(row => row.expiring).length);
+  $("#dns-sub-exhausted").textContent = digits.format(customers.filter(row => row.status === "exhausted").length);
+  $("#dns-sub-used").textContent = customers.some(row => !row.usage.available) ? "—" : formatVolume(accounting.total_bytes);
+  $("#dns-add").hidden = Boolean(data.ops?.replica);
+  $("#dns-customer-replica").hidden = !data.ops?.replica;
+  $("#dns-delivery-help").hidden = Boolean(data.activation || !customers.length || data.ops?.replica);
+  const meter = $("#dns-customer-meter");
+  meter.hidden = !accounting.error;
+  meter.textContent = accounting.error;
+  const count = digits.format(selected.length) + " از " + digits.format(customers.length) + " اشتراک";
+  if ($("#dns-customer-count").textContent !== count) $("#dns-customer-count").textContent = count;
+  $("#dns-empty").textContent = customers.length ? "اشتراکی با این فیلترها پیدا نشد." : "هنوز اشتراکی ثبت نشده است.";
+  $("#dns-empty").hidden = selected.length > 0;
+}
+for (const id of ["search", "filter", "plan", "sort"]) {
+  $("#dns-customer-" + id).addEventListener(id === "search" ? "input" : "change", () => {
+    if (dnsReport) renderDNSCustomers(dnsReport);
+  });
+}
+$("#dns-customer-refresh").onclick = () => loadGamingDNS(false);
 
 async function loadGamingDNS(updateSettings = true) {
   if (dnsRequest && !updateSettings) return;
@@ -479,7 +585,8 @@ $("#dns-lookup").onsubmit = async event => {
   button.disabled = true;
   showError(selector, "در حال بررسی پاسخ دامنه…");
   try {
-    const report = await api("gaming-dns", {action:"inspect-dns", host:form.elements.host.value.trim(), kind:form.elements.kind.value});
+    const report = await api("gaming-dns", {action:"inspect-dns", host:form.elements.host.value.trim(),
+      kind:form.elements.kind.value, customer:form.elements.customer.value || null});
     const route = {rewrite:"هدایت به ورودی", "dns-tunnel":"گیرندهٔ خارج", "dns-direct":"بالادست همین میزبان"}[report.route];
     const records = report.addresses.join("، ") || (report.rcode === "NOERROR" ? "برای این نوع رکورد آدرسی برنگشت." : "");
     showError(selector, [report.host + " · " + route, report.rcode === "DEMO" ? "حالت نمایشی" :
@@ -509,8 +616,9 @@ setInterval(() => {
   if (workspace.page === "gaming-dns" && $("#dns-certificate").disabled && !document.hidden) loadGamingDNS(false);
 }, 3000);
 setInterval(() => {
-  if (workspace.page === "gaming-dns" && !document.hidden && ["overview", "diagnostics"].includes(dnsTab) &&
-      !$("#dns-certificate").disabled && !dnsChecking && !document.activeElement?.closest("#dns-activity, #dns-route-stats, #ops-evidence")) loadGamingDNS(false);
+  if (workspace.page === "gaming-dns" && !document.hidden && ["overview", "diagnostics", "customers"].includes(dnsTab) &&
+      !$("#dns-certificate").disabled && !dnsChecking && !$("#dns-customer-dialog").open &&
+      !document.activeElement?.closest("#dns-activity, #dns-route-stats, #ops-evidence, #dns-customers, #dns-lookup")) loadGamingDNS(false);
 }, 12000);
 
 dnsSettings.onsubmit = async event => {
@@ -571,36 +679,66 @@ $("#dns-check").onclick = async () => {
   }
 };
 
+const packageFields = $("#dns-customer-packages");
+const packageToggle = dnsCustomerForm.elements.limit_packages;
+packageToggle.onchange = () => { packageFields.hidden = !packageToggle.checked; };
+
 function openDNSCustomer(row) {
+  if (!dnsReport || dnsReport.ops?.replica) return;
   dnsCustomerID = row?.id;
   dnsCustomerForm.reset();
-  const plan = dnsCustomerForm.elements.plan;
-  plan.replaceChildren(...Object.entries(dnsReport?.plans || {}).map(([key, info]) => new Option(info[0], key)));
-  plan.value = row?.plan || (row ? "custom" : "monthly");
-  dnsCustomerForm.elements.addresses.required = !dnsReport?.activation;
-  if (row) {
-    dnsCustomerForm.elements.label.value = row.label;
-    dnsCustomerForm.elements.addresses.value = row.addresses.join("\n");
-    dnsCustomerForm.elements.days.value = "";
-  }
+  const fields = dnsCustomerForm.elements;
+  fields.plan.replaceChildren(...Object.entries(dnsReport.plans).map(([key, info]) => new Option(info[0], key)));
+  fields.plan.value = row?.plan || (row ? "custom" : "monthly");
+  fields.label.value = row?.label || "";
+  fields.addresses.value = row?.addresses.join("\n") || "";
+  fields.addresses.required = !dnsReport.activation;
+  fields.days.value = row ? "" : dnsReport.plans[fields.plan.value]?.[1] ?? "";
+  fields.days.required = !row;
+  fields.quota_mib.value = row?.quota_bytes == null ? "" : row.quota_bytes / MIB;
+  for (const checkbox of fields.access) checkbox.checked = !row || row.access.includes(checkbox.value);
+  const scopes = row?.packages;
+  packageToggle.checked = Array.isArray(scopes);
+  const choices = dnsReport.services.filter(item => dnsReport.settings.services.includes(item.id) || scopes?.includes(item.id));
+  choices.push({id:"custom", label:"مسیرهای سفارشی و UDP بدون بسته"});
+  packageFields.replaceChildren(...choices.map(item => {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "packages";
+    checkbox.value = item.id;
+    checkbox.checked = Boolean(scopes?.includes(item.id));
+    label.append(checkbox, item.label);
+    return label;
+  }));
+  packageToggle.onchange();
+  $("#dns-customer-reset").hidden = !row;
+  $("#dns-customer-title").textContent = row ? "ویرایش و تمدید اشتراک" : "صدور اشتراک جدید";
+  $("#dns-customer-days-help").textContent = row ? "برای حفظ تاریخ فعلی خالی بگذارید." : "اعتبار از زمان صدور شروع می‌شود.";
   showError("#dns-customer-error");
   $("#dns-customer-dialog").showModal();
 }
 dnsCustomerForm.elements.plan.onchange = () => {
-  dnsCustomerForm.elements.days.value = dnsReport.plans[dnsCustomerForm.elements.plan.value]?.[1] ?? "";
+  if (!dnsCustomerID || !dnsCustomerForm.elements.days.value) {
+    dnsCustomerForm.elements.days.value = dnsReport.plans[dnsCustomerForm.elements.plan.value]?.[1] ?? "";
+  }
 };
 $("#dns-add").onclick = () => openDNSCustomer();
 dnsCustomerForm.onsubmit = async event => {
   event.preventDefault();
   const button = dnsCustomerForm.querySelector("[type=submit]");
-  const {label, addresses, days, plan} = Object.fromEntries(new FormData(dnsCustomerForm));
+  const fields = new FormData(dnsCustomerForm);
+  const {label, addresses, days, plan, quota_mib} = Object.fromEntries(fields);
   button.disabled = true;
   showError("#dns-customer-error");
   try {
-    renderGamingDNS(await api("gaming-dns", {action:"save", id:dnsCustomerID, label, days, plan,
-      addresses:addresses.trim().split(/[\s,،]+/).filter(Boolean)}));
+    const report = await api("gaming-dns", {action:"save", id:dnsCustomerID, label, days, plan,
+      quota_bytes:quota_mib === "" ? null : Math.round(Number(quota_mib) * MIB),
+      access:fields.getAll("access"), packages:packageToggle.checked ? fields.getAll("packages") : null,
+      reset_usage:fields.has("reset_usage"), addresses:addresses.trim().split(/[\s,،]+/).filter(Boolean)});
     $("#dns-customer-dialog").close();
-    toast("دسترسی مشتری ذخیره شد.");
+    renderGamingDNS(report);
+    toast("اشتراک ذخیره شد.");
   } catch (error) { showError("#dns-customer-error", error.message); }
   finally { button.disabled = false; }
 };

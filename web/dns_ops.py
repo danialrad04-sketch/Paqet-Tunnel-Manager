@@ -13,6 +13,7 @@ import panel_common as p
 from cryptography.fernet import Fernet, InvalidToken
 from dns_activation import PORT
 from dns_catalog import SERVICES, approved_host
+from dns_subscribers import validate_saved_options
 
 
 def cipher(password, salt):
@@ -125,10 +126,12 @@ class DNSOperations:
             seen = set()
             for key, row in customers.items():
                 valid = (re.fullmatch("[a-f0-9]{16}", key) and isinstance(row["enabled"], bool)
-                                and isinstance(row["expires"], (int, float)) and isinstance(row["label"], str)
+                                and type(row["expires"]) in (int, float) and 0 <= row["expires"] < 253402300800
+                                and isinstance(row["label"], str)
                                 and isinstance(row["addresses"], list) and len(row["addresses"]) <= 3)
                 if not valid:
                     raise ValueError()
+                validate_saved_options(row, SERVICES)
                 for addr in set(row["addresses"] + ([row["activation_ip"]] if row.get("activation_ip") else [])):
                     if not ipaddress.IPv4Address(addr).is_global or addr in seen:
                         raise ValueError()
@@ -136,7 +139,7 @@ class DNSOperations:
             rules = policy_text("\n".join(" ".join(row) for row in snapshot["policy"]), self.activation_domain)
             if not isinstance(snapshot["revision"], int) or not isinstance(snapshot["acceptance"], list) or len(snapshot["acceptance"]) > 80:
                 raise ValueError()
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, p.Problem) as error:
             raise p.Problem("محتوای نسخه قابل بازیابی نیست.") from error
         return {**snapshot, "policy": rules}
 

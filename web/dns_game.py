@@ -92,12 +92,13 @@ class GameIngress(asyncio.DatagramProtocol):
             task.cancel()
 
     def datagram_received(self, data, client):
-        profile = self.service.authorize(client[0], rate=False)
-        if not profile or not 0 < len(data) <= 4096:
+        profile = self.service.authorize(client[0], rate=False, channel="game")
+        if (not profile or not 0 < len(data) <= 4096
+                or not self.service.customer_game(self.rule["host"], self.service.state["settings"], profile)):
             return
         stats = self.service.game_stats
         if client not in self.sessions:
-            if len(self.sessions) >= 64 or not self.service.authorize(client[0]):
+            if len(self.sessions) >= 64 or not self.service.authorize(client[0], channel="game"):
                 return
             queue = asyncio.Queue(16)
             task = asyncio.create_task(self.session(client, profile, queue))
@@ -145,7 +146,8 @@ class GameIngress(asyncio.DatagramProtocol):
             idle = IdleTimeout(45)
 
             def active():
-                return self.service.authorize(client[0], rate=False) == profile
+                return (self.service.authorize(client[0], rate=False, channel="game") == profile
+                        and self.service.customer_game(self.rule["host"], self.service.state["settings"], profile))
 
             async def outgoing():
                 while active():
@@ -154,6 +156,8 @@ class GameIngress(asyncio.DatagramProtocol):
                         stats["stale_drops"] += 1
                         continue
                     if active():
+                        if not self.service.consume_usage(profile, "game", len(data)):
+                            return
                         idle.touch()
                         await write(writer, data)
                         stats["sent_bytes"] += len(data)
@@ -162,6 +166,8 @@ class GameIngress(asyncio.DatagramProtocol):
                 while active():
                     data = await frame(reader)
                     if active():
+                        if not self.service.consume_usage(profile, "game", len(data)):
+                            return
                         idle.touch()
                         self.transport.sendto(data, client)
                         stats["received_bytes"] += len(data)

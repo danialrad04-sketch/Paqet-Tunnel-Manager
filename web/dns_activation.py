@@ -41,6 +41,13 @@ async def send(writer, status, kind, body, *, cache="no-store", policy=""):
     await asyncio.wait_for(writer.drain(), 3)
 
 
+def volume(value):
+    for unit in ("بایت", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f}".removesuffix(".0") + " " + unit
+        value /= 1024
+
+
 def context(domain):
     if acme.inspect(domain)["status"] != "ready":
         raise p.Problem("گواهی معتبر دامنهٔ ثبت IP آماده نیست.")
@@ -53,9 +60,14 @@ def context(domain):
 async def respond(writer, title, message, *, client="", proof="", portal=None, status="200 OK"):
     report = portal or {}
     registered = report.get("registered", False)
+    active = report.get("status", "active") == "active"
+    usage = report.get("usage")
+    usage_ready = usage and usage["available"]
     expiry = time.gmtime(report["expires"]) if report.get("expires") else None
     register = ""
-    if registered:
+    if not active:
+        register = '<p>برای ادامهٔ استفاده از اشتراک با مدیر سرویس تماس بگیر.</p>'
+    elif registered:
         register = '<p>این شبکه برای اشتراک شما آمادهٔ استفاده است.</p>'
     elif proof and report.get("can_register", True):
         register = (f'<form method="post" data-registration><input type="hidden" name="proof" value="{proof}">'
@@ -67,10 +79,16 @@ async def respond(writer, title, message, *, client="", proof="", portal=None, s
                   expiry=time.strftime("%Y-%m-%d %H:%M UTC", expiry) if expiry else "",
                   expiry_iso=time.strftime("%Y-%m-%dT%H:%M:%SZ", expiry) if expiry else "",
                   remaining=f"{report['days']} روز" if "days" in report else "",
+                  volume_used=volume(usage["bytes"]) if usage_ready else "—",
+                  volume_left=("—" if not usage_ready else "نامحدود" if usage["remaining_bytes"] is None
+                               else volume(usage["remaining_bytes"])),
                   address=report.get("address", ""), secondary=report.get("secondary", ""), doh=report.get("doh", ""),
                   customer_hidden="" if portal else "hidden",
-                  secondary_hidden="" if report.get("secondary") else "hidden",
-                  doh_hidden="" if report.get("doh") else "hidden",
+                  primary_hidden="" if active and report.get("plain_dns") else "hidden",
+                  secondary_hidden="" if active and report.get("plain_dns") and report.get("secondary") else "hidden",
+                  doh_hidden="" if active and report.get("doh") else "hidden",
+                  endpoints_hidden="" if active and (report.get("plain_dns") or report.get("doh")) else "hidden",
+                  test_hidden="" if active and report.get("doh_allowed") else "hidden",
                   state_class="ready" if registered else "", state_label="IP ثبت شده" if registered else "در انتظار ثبت IP")
     body = PAGE.substitute({key: html.escape(value) for key, value in fields.items()},
                            register=register, recovery=recovery).encode()
@@ -109,7 +127,7 @@ async def valid_form(reader, headers, token, client, origin):
 
 async def doh(service, reader, writer, match, headers, client):
     method, token, encoded = match
-    auth = {"credential": token.decode()} if token else {}
+    auth = {"channel": "doh", "credential": token.decode() if token else None}
     profile = service.authorize(client, **auth)
     status, payload = "403 Forbidden", b""
     if profile:
@@ -129,8 +147,11 @@ async def doh(service, reader, writer, match, headers, client):
                     packet = await asyncio.wait_for(reader.readexactly(size), 3)
         if packet and 12 <= len(packet) <= MAX_QUERY:
             result = await service.answer(packet, profile)
-            if result and service.authorize(client, rate=False, **auth) == profile:
-                status, payload = "200 OK", result
+            if result:
+                status = "403 Forbidden"
+                if (service.authorize(client, rate=False, **auth) == profile
+                        and service.consume_usage(profile, "doh", len(packet) + len(result), query=True)):
+                    status, payload = "200 OK", result
     writer.write((f"HTTP/1.1 {status}\r\nContent-Type: application/dns-message\r\nContent-Length: {len(payload)}\r\n"
                   "Cache-Control: no-store\r\nConnection: close\r\n\r\n").encode("ascii") + payload)
     await asyncio.wait_for(writer.drain(), 3)
@@ -171,7 +192,7 @@ async def handle(service, reader, writer):
                 report = await service.enroll(test[1].decode("ascii"), client, False)
             except p.Problem:
                 report = {}
-            if not report.get("registered"):
+            if not report.get("registered") or report.get("status") != "active" or not report.get("doh_allowed"):
                 await send(writer, "403 Forbidden", "application/dns-message", b"")
                 return
             await doh(service, reader, writer, (b"POST", None, None), lines[1:], client)
@@ -185,9 +206,12 @@ async def handle(service, reader, writer):
             await respond(writer, "درخواست پذیرفته نشد", "لینک اصلی را دوباره از همین اینترنت باز کنید و IP را ثبت کنید.", status="403 Forbidden")
             return
         report = await service.enroll(token.decode("ascii"), client, method == b"POST")
-        await respond(writer, "DNS اختصاصی بازی",
-                      "IP ثبت شد. حالا DNS را روی دستگاه تنظیم کن و اتصال را بیازمای." if method == b"POST" else
-                      "شبکه‌ات را ثبت کن، DNS را روی دستگاه تنظیم کن و اتصال را همین‌جا بررسی کن.",
+        message = {"exhausted": "حجم این اشتراک تمام شده است.",
+                   "meter-unavailable": "سرویس ثبت مصرف موقتاً در دسترس نیست."}.get(report.get("status"))
+        if not message:
+            message = ("IP ثبت شد. حالا DNS را روی دستگاه تنظیم کن." if method == b"POST"
+                       else "از این صفحه می‌توانی شبکه‌ات را ثبت کنی و وضعیت اشتراکت را ببینی.")
+        await respond(writer, "DNS اختصاصی بازی", message,
                       portal=report, client=client, proof=form_proof(token, client, int(time.time())))
     except p.Problem as error:
         try:
