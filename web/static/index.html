@@ -40,6 +40,7 @@
     <nav aria-label="بخش‌های پنل">
       <button data-page="overview" class="selected" aria-current="page"><span data-icon="grid"></span>نمای کلی</button>
       <button data-page="tunnels"><span data-icon="route"></span>تونل‌ها<span id="nav-count" class="nav-count" hidden></span></button>
+      <button data-page="xray"><span data-icon="layers"></span>Xray VLESS</button>
       <button data-page="game-vpn"><span data-icon="shield"></span>VPN بازی</button>
       <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
       <button data-page="relays"><span data-icon="radar"></span>مسیرها و پایش</button>
@@ -592,6 +593,58 @@
             </form>
           </article>
         </section>
+      </section>
+
+      <section id="xray" class="page" hidden>
+        <div class="page-head"><div><h1>پروفایل Xray VLESS</h1><p class="muted">ساخت فایل گیرنده و لینک‌های اتصال برای گره‌های خودتان</p></div></div>
+        <div class="xray-workspace">
+          <article class="card">
+            <div class="card-head"><div><h2>تنظیمات اتصال</h2><p class="muted">TCP با هدر HTTP و رمزنگاری داخلی VLESS</p></div></div>
+            <form class="card-body form-grid" id="xray-profile-form">
+              <label class="field wide">دامنه یا IP گره‌ها<textarea name="nodes" rows="3" maxlength="4096" required spellcheck="false" dir="ltr" placeholder="edge1.example.com&#10;edge2.example.com"></textarea><small class="muted">حداکثر ۱۶ گره. هر آدرس را در یک خط و بدون پورت بنویسید.</small></label>
+              <label class="field wide">دامنهٔ هدر HTTP<input name="http_host" maxlength="254" required dir="ltr" spellcheck="false" placeholder="gateway.example.com"></label>
+              <label class="field">پورت native<input name="native_port" type="number" min="1" max="65535" value="25565" required dir="ltr"></label>
+              <label class="field">پورت xorpub<input name="xor_port" type="number" min="1" max="65535" value="24443" required dir="ltr"></label>
+              <label class="field wide">نشانی شنود گیرنده<select name="listen" aria-describedby="xray-listen-help">
+                <option value="127.0.0.1">آزمون محلی یا پشت تونل · 127.0.0.1</option>
+                <option value="0.0.0.0">همهٔ رابط‌های IPv4 · 0.0.0.0</option>
+                <option value="::">شنود IPv6 · ::</option>
+              </select><small class="muted" id="xray-listen-help">برای اتصال مستقیم از اینترنت، شنود را روی رابط عمومی تنظیم و دو پورت را روی گره‌ها باز کنید.</small></label>
+              <details class="advanced wide">
+                <summary>پایش و تنظیمات بیشتر<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+                <div class="form-grid">
+                  <label class="field">مسیر HTTP<input name="path" maxlength="200" value="/" required dir="ltr"></label>
+                  <label class="field">پورت SOCKS5 محلی<input name="socks_port" type="number" min="1" max="65535" value="10808" required dir="ltr"></label>
+                  <label class="field wide">URL پایش مسیر<input name="probe_url" type="url" maxlength="1024" dir="ltr" placeholder="https://probe.example.com/health"><small class="muted">با وارد کردن URL، کلاینت مسیر پاسخ‌گو با کمترین تأخیر اندازه‌گیری‌شده را انتخاب می‌کند.</small></label>
+                </div>
+              </details>
+              <p class="error wide" id="xray-profile-error" role="alert" hidden></p>
+              <div class="inventory-actions wide"><button class="btn primary" type="submit"><span data-icon="plus"></span>ساخت کانفیگ</button></div>
+            </form>
+          </article>
+          <article class="card xray-output">
+            <div class="card-head"><div><h2>فایل‌های پروفایل</h2><p class="muted" id="xray-profile-status" role="status">پس از ساخت کانفیگ، فایل‌ها آمادهٔ دانلود می‌شوند.</p></div></div>
+            <div class="card-body" id="xray-profile-downloads" hidden>
+              <div class="xray-files">
+                <button class="btn outline" id="xray-download-receiver" type="button"><span data-icon="download"></span>تنظیمات گیرنده</button>
+                <button class="btn outline" id="xray-download-client" type="button"><span data-icon="download"></span>تنظیمات کلاینت</button>
+                <button class="btn outline" id="xray-download-links" type="button"><span data-icon="download"></span>فایل لینک‌های VLESS</button>
+              </div>
+              <details class="advanced" id="xray-link-details">
+                <summary>مشاهدهٔ لینک‌ها</summary>
+                <div class="form-grid">
+                  <label class="field wide">لینک‌های خصوصی<textarea id="xray-profile-links" readonly rows="4" dir="ltr" spellcheck="false"></textarea></label>
+                  <div class="inventory-actions wide"><button class="btn outline" id="xray-copy-links" type="button"><span data-icon="copy"></span>کپی همهٔ لینک‌ها</button></div>
+                </div>
+              </details>
+            </div>
+            <div class="card-body xray-install">
+              <p>روی هر گره با Xray نصب‌شده، فایل گیرنده را اجرا کنید.</p>
+              <code dir="ltr">xray run -c receiver.json</code>
+              <p>فایل‌ها حاوی اطلاعات اتصال خصوصی هستند. آن‌ها را پیش از بستن صفحه دانلود کنید.</p>
+            </div>
+          </article>
+        </div>
       </section>
 
       <section id="relays" class="page" data-sectioned hidden>

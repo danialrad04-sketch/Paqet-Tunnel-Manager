@@ -205,8 +205,12 @@ function listButton(row, title, action) {
   row.append(button);
 }
 function downloadJson(filename, value) {
+  downloadFile(filename, JSON.stringify(value, null, 2), "application/json");
+}
+
+function downloadFile(filename, value, type) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], {type:"application/json"}));
+  link.href = URL.createObjectURL(new Blob([value], {type}));
   link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -253,4 +257,4 @@ function selectPanelView(root, name) {
   }
 }
 
-export { animateWorkspaceTabs, selectPanelView, $, api, cell, confirmAction, digits, downloadJson, icon, iconElement, jsonFile, labelButton, listButton, listEntry, reportList, setMenu, showError, showLogin, toast };
+export { animateWorkspaceTabs, selectPanelView, $, api, cell, confirmAction, digits, downloadFile, downloadJson, icon, iconElement, jsonFile, labelButton, listButton, listEntry, reportList, setMenu, showError, showLogin, toast };

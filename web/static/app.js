@@ -3,11 +3,12 @@ import { configureRelays, loadRelays, openRelay, quicAvailable, routeNames, upda
 import { configureGamingDNS, findGame, loadGameLibrary, loadGamingDNS } from "./gaming-dns.js";
 import { configureGameVPN, loadGameVPN } from "./game-vpn.js";
 import { configureUpdates, loadUpdates } from "./updates.js";
+import { clearXrayProfiles } from "./xray.js";
 
 const states = {active:"فعال", inactive:"متوقف", failed:"ناموفق", activating:"در حال شروع",
   deactivating:"در حال توقف", reloading:"در حال بارگذاری", unregistered:"بدون سرویس"};
 const roles = {server:"سرور", client:"کلاینت"};
-const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", relays:"مسیرها و پایش", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
+const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
 let tunnels = [];
 let selected;
 let loading = false;
@@ -1113,6 +1114,7 @@ $("#refresh").onclick = refresh;
 $("#logout").onclick = async () => {
   try {
     await api("logout", {});
+    clearXrayProfiles();
     showLogin();
   } catch (error) {
     toast(error.message, true);

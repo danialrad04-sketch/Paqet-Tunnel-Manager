@@ -6,6 +6,7 @@ import threading
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web"))
@@ -99,6 +100,34 @@ class PanelHTTPTest(unittest.TestCase):
             self.request("POST", "/api/login", payload={"token": "test-token"})[0], 429
         )
 
+    def test_xray_profiles_require_login_and_return_matching_private_downloads(self):
+        endpoint = "/api/xray-profiles"
+        request = {"nodes": ["edge.example.test", "2001:db8::4"],
+                   "http_host": "gateway.example.test", "probe_url": "https://probe.example.test/health"}
+        self.assertEqual(self.request("POST", endpoint, payload=request)[0], 401)
+        _, headers, _ = self.request("POST", "/api/login", payload={"token": "test-token"})
+        cookie = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+        status, headers, bundle = self.request("POST", endpoint, payload=request, headers=cookie)
+        self.assertEqual(status, 201)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        links = [urlsplit(link) for link in bundle["links"]]
+        self.assertEqual([link.port for link in links], [25565, 24443, 25565, 24443])
+        self.assertEqual(links[2].hostname, "2001:db8::4")
+        self.assertEqual(bundle["client"]["routing"]["balancers"][0]["strategy"]["type"], "leastPing")
+        for inbound, link in zip(bundle["receiver"]["inbounds"], links[:2], strict=True):
+            settings = inbound["settings"]
+            encryption = parse_qs(link.query)["encryption"][0]
+            self.assertEqual(settings["clients"][0]["id"], link.username)
+            self.assertEqual(encryption.split(".")[1], inbound["tag"])
+            self.assertNotIn(settings["decryption"], json.dumps(bundle["client"]))
+            self.assertNotIn(settings["decryption"], json.dumps(bundle["links"]))
+        invalid = {**request, "native_port": 24443}
+        self.assertEqual(self.request("POST", endpoint, payload=invalid, headers=cookie)[0], 400)
+        duplicate = {**request, "nodes": ["EDGE.example.test.", "edge.example.test"]}
+        self.assertEqual(self.request("POST", endpoint, payload=duplicate, headers=cookie)[0], 400)
+        next_bundle = self.request("POST", endpoint, payload=request, headers=cookie)[2]
+        self.assertNotEqual(urlsplit(next_bundle["links"][0]).username, links[0].username)
+
     def test_tunnel_route_and_module_assets(self):
         self.server.manager.demo = True
         status, _, result = self.request(
@@ -119,7 +148,7 @@ class PanelHTTPTest(unittest.TestCase):
         status, _, page = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b'type="module" src="/app.js"', page)
-        for name in ("app", "ui", "gaming-dns", "game-vpn", "relays", "updates"):
+        for name in ("app", "ui", "gaming-dns", "game-vpn", "relays", "updates", "xray"):
             with self.subTest(asset=name):
                 status, headers, body = self.request("GET", f"/{name}.js")
                 self.assertEqual(status, 200)

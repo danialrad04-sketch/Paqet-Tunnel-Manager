@@ -25,7 +25,7 @@ STATIC_FILES = {
     "/dns-check.py": ("dns-check.py", "text/plain; charset=utf-8"),
     **{
         f"/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8")
-        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn")
+        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray")
     },
 }
 FONTS = {f"/fonts/{name}.woff2" for name in ("vazirmatn", "jetbrains-mono")}
@@ -410,6 +410,16 @@ class Panel(BaseHTTPRequestHandler):
     def view_relays(self, _host):
         self.answer(200, self.server.relay.call("view"))
 
+    def create_xray_profiles(self, _host):
+        from xray_config import make_profiles
+
+        data = self.payload()
+        try:
+            bundle = make_profiles(data)
+        except ValueError as error:
+            raise Problem(str(error)) from error
+        self.answer(201, bundle)
+
     def change_relay(self, _host):
         relay = self.server.relay
         data = self.payload()
@@ -552,6 +562,7 @@ API_ROUTES = {
     ("POST", "/api/gaming-dns"): Panel.change_gaming_dns,
     ("GET", "/api/relays"): Panel.view_relays,
     ("POST", "/api/relays"): Panel.change_relay,
+    ("POST", "/api/xray-profiles"): Panel.create_xray_profiles,
     ("POST", "/api/recovery"): Panel.recovery,
     ("GET", "/api/host-report"): Panel.host_report,
     ("GET", "/api/archives"): Panel.archives,
