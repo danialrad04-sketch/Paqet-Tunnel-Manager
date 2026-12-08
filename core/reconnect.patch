@@ -1,0 +1,433 @@
+diff --git a/internal/client/client.go b/internal/client/client.go
+index 58317a9..c3889b4 100644
+--- a/internal/client/client.go
++++ b/internal/client/client.go
+@@ -5 +5 @@ import (
+-	"sync"
++	"sync/atomic"
+@@ -9 +8,0 @@ import (
+-	"paqet/internal/pkg/iterator"
+@@ -14 +13 @@ type Client struct {
+-	iter    *iterator.Iterator[*timedConn]
++	conns   []*timedConn
+@@ -16 +15 @@ type Client struct {
+-	mu      sync.Mutex
++	next    atomic.Uint64
+@@ -22 +20,0 @@ func New(cfg *conf.Conf) (*Client, error) {
+-		iter:    &iterator.Iterator[*timedConn]{},
+@@ -32,0 +31,4 @@ func (c *Client) Start(ctx context.Context) error {
++			for _, conn := range c.conns {
++				conn.close()
++			}
++			c.conns = nil
+@@ -35 +37 @@ func (c *Client) Start(ctx context.Context) error {
+-		c.iter.Items = append(c.iter.Items, tc)
++		c.conns = append(c.conns, tc)
+@@ -38 +40 @@ func (c *Client) Start(ctx context.Context) error {
+-		for _, tc := range c.iter.Items {
++		for _, tc := range c.conns {
+@@ -43 +44,0 @@ func (c *Client) Start(ctx context.Context) error {
+-	go c.ticker(ctx)
+@@ -54 +55 @@ func (c *Client) Start(ctx context.Context) error {
+-	flog.Infof("client IPv4:%s IPv6:%s -> %s (%d connections)", ipv4Addr, ipv6Addr, c.cfg.Server.Addr, len(c.iter.Items))
++	flog.Infof("client IPv4:%s IPv6:%s -> %s (%d connections)", ipv4Addr, ipv6Addr, c.cfg.Server.Addr, len(c.conns))
+diff --git a/internal/client/dial.go b/internal/client/dial.go
+index 7a4f0d6..1eef0cd 100644
+--- a/internal/client/dial.go
++++ b/internal/client/dial.go
+@@ -4,0 +5,2 @@ import (
++	"errors"
++	"math/rand/v2"
+@@ -11,15 +13,13 @@ import (
+-func (c *Client) newConn() (tnet.Conn, error) {
+-	c.mu.Lock()
+-	defer c.mu.Unlock()
+-	autoExpire := 300
+-	tc := c.iter.Next()
+-	go tc.sendTCPF(tc.conn)
+-	err := tc.conn.Ping(false)
+-	if err != nil {
+-		flog.Infof("connection lost, retrying....")
+-		if tc.conn != nil {
+-			tc.conn.Close()
+-		}
+-		conn, err := tc.createConn()
+-		if err != nil {
+-			return nil, err
++var errNoConnection = errors.New("no KCP connection ready")
++
++func (c *Client) openStream(ctx context.Context) (tnet.Strm, error) {
++	count := len(c.conns)
++	if count == 0 {
++		return nil, errNoConnection
++	}
++	start := int((c.next.Add(1) - 1) % uint64(count))
++	var last error = errNoConnection
++	for offset := 0; offset < count; offset++ {
++		strm, err := c.conns[(start+offset)%count].openStream(ctx)
++		if err == nil {
++			return strm, nil
+@@ -27,2 +27 @@ func (c *Client) newConn() (tnet.Conn, error) {
+-		tc.conn = conn
+-		tc.expire = time.Now().Add(time.Duration(autoExpire) * time.Second)
++		last = err
+@@ -30 +29 @@ func (c *Client) newConn() (tnet.Conn, error) {
+-	return tc.conn, nil
++	return nil, last
+@@ -34,8 +33,13 @@ func (c *Client) newStrm(ctx context.Context) (tnet.Strm, error) {
+-	for {
+-		if err := ctx.Err(); err != nil {
+-			return nil, err
+-		}
+-		conn, err := c.newConn()
+-		if err != nil {
+-			flog.Debugf("failed to open conn, retrying: %v", err)
+-			continue
++	return retryStream(ctx, c.openStream)
++}
++
++func retryStream(ctx context.Context, open func(context.Context) (tnet.Strm, error)) (tnet.Strm, error) {
++	delay := 50 * time.Millisecond
++	for ctx.Err() == nil {
++		stream, err := open(ctx)
++		if err == nil {
++			if err := ctx.Err(); err != nil {
++				stream.Close()
++				return nil, err
++			}
++			return stream, nil
+@@ -43,4 +47,7 @@ func (c *Client) newStrm(ctx context.Context) (tnet.Strm, error) {
+-		strm, err := conn.OpenStrm()
+-		if err != nil {
+-			flog.Debugf("failed to open stream, retrying: %v", err)
+-			continue
++		flog.Debugf("failed to open KCP stream, retrying: %v", err)
++		wait := time.NewTimer(delay + rand.N(delay/2))
++		select {
++		case <-wait.C:
++		case <-ctx.Done():
++			wait.Stop()
++			return nil, ctx.Err()
+@@ -48 +55 @@ func (c *Client) newStrm(ctx context.Context) (tnet.Strm, error) {
+-		return strm, nil
++		delay = min(800*time.Millisecond, delay*2)
+@@ -49,0 +57 @@ func (c *Client) newStrm(ctx context.Context) (tnet.Strm, error) {
++	return nil, ctx.Err()
+diff --git a/internal/client/dial_test.go b/internal/client/dial_test.go
+new file mode 100644
+index 0000000..0277c79
+--- /dev/null
++++ b/internal/client/dial_test.go
+@@ -0,0 +1,80 @@
++package client
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/xtaci/smux"
++
++	"paqet/internal/tnet"
++)
++
++type fakeConn struct {
++	tnet.Conn
++	stream tnet.Strm
++	err    error
++	closed bool
++}
++
++func (c *fakeConn) OpenStrm() (tnet.Strm, error) {
++	if c.err != nil {
++		return nil, c.err
++	}
++	if c.stream == nil {
++		return nil, errNoConnection
++	}
++	return c.stream, nil
++}
++
++func (c *fakeConn) Close() error {
++	c.closed = true
++	return nil
++}
++
++type fakeStream struct{ tnet.Strm }
++
++func (*fakeStream) Close() error { return nil }
++
++func TestOpenStreamSkipsFailedSlot(t *testing.T) {
++	failed := &fakeConn{}
++	stream := &fakeStream{}
++	bad := &timedConn{conn: failed, flagsSent: time.Now()}
++	good := &timedConn{conn: &fakeConn{stream: stream}, flagsSent: time.Now()}
++	client := &Client{conns: []*timedConn{bad, good}}
++	got, err := client.openStream(t.Context())
++	if err != nil || got != stream {
++		t.Fatalf("openStream = %v, %v, want the second connection's stream", got, err)
++	}
++	if !failed.closed || bad.conn != nil || !time.Now().Before(bad.retryAt) {
++		t.Fatal("failed connection was not closed and put on reconnect cooldown")
++	}
++}
++
++func TestOpenTimeoutPreservesExistingConnection(t *testing.T) {
++	conn := &fakeConn{err: smux.ErrTimeout}
++	slot := &timedConn{conn: conn, flagsSent: time.Now()}
++	if _, err := slot.openStream(t.Context()); err != smux.ErrTimeout {
++		t.Fatalf("openStream error = %v, want SMUX timeout", err)
++	}
++	if conn.closed || slot.conn != conn {
++		t.Fatal("an SMUX timeout retired a connection with potentially active streams")
++	}
++}
++
++func TestRetryStreamBacksOffAndCancels(t *testing.T) {
++	ctx, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	started := time.Now()
++	calls := 0
++	_, err := retryStream(ctx, func(context.Context) (tnet.Strm, error) {
++		calls++
++		if calls == 2 {
++			cancel()
++		}
++		return nil, errNoConnection
++	})
++	if err != context.Canceled || calls != 2 || time.Since(started) < 50*time.Millisecond {
++		t.Fatalf("retry error = %v, calls = %d, want cancellation after backing off", err, calls)
++	}
++}
+diff --git a/internal/client/ticker.go b/internal/client/ticker.go
+deleted file mode 100644
+index 554eaf2..0000000
+--- a/internal/client/ticker.go
++++ /dev/null
+@@ -1,23 +0,0 @@
+-package client
+-
+-import (
+-	"context"
+-	"time"
+-)
+-
+-func (c *Client) ticker(ctx context.Context) {
+-	timer := time.NewTimer(0)
+-	defer timer.Stop()
+-
+-	for {
+-		select {
+-		case <-timer.C:
+-			// for _, tc := range c.iter.Items {
+-			// 	tc.sendTCPF(tc.conn)
+-			// }
+-			// timer.Reset(8 * time.Second)
+-		case <-ctx.Done():
+-			return
+-		}
+-	}
+-}
+diff --git a/internal/client/timed_conn.go b/internal/client/timed_conn.go
+index 8c3d56c..f6d4e36 100644
+--- a/internal/client/timed_conn.go
++++ b/internal/client/timed_conn.go
+@@ -3,0 +4,3 @@ import (
++	"context"
++	"errors"
++	"sync"
+@@ -5,0 +9,2 @@ import (
++	"github.com/xtaci/smux"
++
+@@ -11,0 +17,3 @@ import (
++const flagsRefreshInterval = 10 * time.Second
++const reconnectDelay = 500 * time.Millisecond
++
+@@ -13,3 +21,6 @@ type timedConn struct {
+-	cfg    *conf.Conf
+-	conn   tnet.Conn
+-	expire time.Time
++	cfg       *conf.Conf
++	mu        sync.Mutex
++	conn      tnet.Conn
++	flagsSent time.Time
++	retryAt   time.Time
++	closed    bool
+@@ -19,4 +30,2 @@ func newTimedConn(cfg *conf.Conf) (*timedConn, error) {
+-	var err error
+-	tc := timedConn{cfg: cfg}
+-	tc.conn, err = tc.createConn()
+-	if err != nil {
++	tc := &timedConn{cfg: cfg}
++	if err := tc.connect(); err != nil {
+@@ -25,2 +34 @@ func newTimedConn(cfg *conf.Conf) (*timedConn, error) {
+-
+-	return &tc, nil
++	return tc, nil
+@@ -29 +37 @@ func newTimedConn(cfg *conf.Conf) (*timedConn, error) {
+-func (tc *timedConn) createConn() (tnet.Conn, error) {
++func (tc *timedConn) connect() error {
+@@ -32 +40,5 @@ func (tc *timedConn) createConn() (tnet.Conn, error) {
+-		return nil, err
++		return err
++	}
++	if err := tc.sendTCPF(conn); err != nil {
++		conn.Close()
++		return err
+@@ -34 +46,11 @@ func (tc *timedConn) createConn() (tnet.Conn, error) {
+-	err = tc.sendTCPF(conn)
++	tc.conn = conn
++	tc.flagsSent = time.Now()
++	return nil
++}
++
++func (tc *timedConn) openStream(ctx context.Context) (tnet.Strm, error) {
++	if !tc.mu.TryLock() {
++		return nil, errNoConnection
++	}
++	conn, err := tc.ready(ctx)
++	tc.mu.Unlock()
+@@ -38 +60,36 @@ func (tc *timedConn) createConn() (tnet.Conn, error) {
+-	return conn, nil
++	strm, err := conn.OpenStrm()
++	if err != nil && !errors.Is(err, smux.ErrTimeout) && tc.mu.TryLock() {
++		if tc.conn == conn {
++			tc.invalidate()
++		}
++		tc.mu.Unlock()
++	}
++	return strm, err
++}
++
++func (tc *timedConn) ready(ctx context.Context) (tnet.Conn, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	if tc.closed {
++		return nil, errNoConnection
++	}
++	if tc.conn == nil {
++		if time.Now().Before(tc.retryAt) {
++			return nil, errNoConnection
++		}
++		if err := tc.connect(); err != nil {
++			tc.retryAt = time.Now().Add(reconnectDelay)
++			return nil, err
++		}
++	}
++	if time.Since(tc.flagsSent) >= flagsRefreshInterval {
++		if err := tc.sendTCPF(tc.conn); err != nil {
++			if !errors.Is(err, smux.ErrTimeout) {
++				tc.invalidate()
++			}
++			return nil, err
++		}
++		tc.flagsSent = time.Now()
++	}
++	return tc.conn, nil
+@@ -47 +103,0 @@ func (tc *timedConn) sendTCPF(conn tnet.Conn) error {
+-
+@@ -49,5 +105,7 @@ func (tc *timedConn) sendTCPF(conn tnet.Conn) error {
+-	err = p.Write(strm)
+-	if err != nil {
+-		return err
+-	}
+-	return nil
++	return p.Write(strm)
++}
++
++func (tc *timedConn) invalidate() {
++	tc.conn.Close()
++	tc.conn = nil
++	tc.retryAt = time.Now().Add(reconnectDelay)
+@@ -56,0 +115,3 @@ func (tc *timedConn) close() {
++	tc.mu.Lock()
++	defer tc.mu.Unlock()
++	tc.closed = true
+@@ -58,0 +120 @@ func (tc *timedConn) close() {
++		tc.conn = nil
+diff --git a/internal/tnet/kcp/retry_modes_test.go b/internal/tnet/kcp/retry_modes_test.go
+new file mode 100644
+index 0000000..0c1c41f
+--- /dev/null
++++ b/internal/tnet/kcp/retry_modes_test.go
+@@ -0,0 +1,79 @@
++package kcp
++
++import (
++	"bytes"
++	"io"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/xtaci/kcp-go/v5"
++
++	"paqet/internal/conf"
++)
++
++type dropFirstPacket struct {
++	net.PacketConn
++	attempts atomic.Int32
++}
++
++func (c *dropFirstPacket) WriteTo(packet []byte, address net.Addr) (int, error) {
++	if c.attempts.Add(1) == 1 {
++		return len(packet), nil
++	}
++	return c.PacketConn.WriteTo(packet, address)
++}
++
++func TestModesDeliverAfterPacketLoss(t *testing.T) {
++	for _, mode := range []string{"normal", "fast", "fast2", "fast3", "manual"} {
++		t.Run(mode, func(t *testing.T) {
++			cfg := &conf.KCP{Mode: mode, MTU: 1280, Rcvwnd: 128, Sndwnd: 128, Interval: 30, Resend: 2, WDelay: true}
++			listener, err := kcp.ListenWithOptions("127.0.0.1:0", nil, 0, 0)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer listener.Close()
++			clientSocket, err := net.ListenPacket("udp4", "127.0.0.1:0")
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer clientSocket.Close()
++			loss := &dropFirstPacket{PacketConn: clientSocket}
++			client, err := kcp.NewConn2(listener.Addr(), nil, 0, 0, loss)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer client.Close()
++			if err := aplConf(client, cfg); err != nil {
++				t.Fatal(err)
++			}
++			deadline := time.Now().Add(4 * time.Second)
++			if err := listener.SetDeadline(deadline); err != nil {
++				t.Fatal(err)
++			}
++			payload := bytes.Repeat([]byte("Paqet"), 2048)
++			if _, err := client.Write(payload); err != nil {
++				t.Fatal(err)
++			}
++			peer, err := listener.AcceptKCP()
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer peer.Close()
++			if err := aplConf(peer, cfg); err != nil {
++				t.Fatal(err)
++			}
++			if err := peer.SetReadDeadline(deadline); err != nil {
++				t.Fatal(err)
++			}
++			out := make([]byte, len(payload))
++			if _, err := io.ReadFull(peer, out); err != nil {
++				t.Fatal(err)
++			}
++			if !bytes.Equal(out, payload) || loss.attempts.Load() < 2 {
++				t.Fatal("payload was not delivered intact after packet loss")
++			}
++		})
++	}
++}

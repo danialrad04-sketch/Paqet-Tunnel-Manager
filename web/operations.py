@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import panel_common as p
 import yaml
 from tunnel_state import revision
+from tunnel_config import KCP_BOOLEAN, KCP_NUMERIC
 
 HISTORY_LIMIT = 12
 GROUP = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}"
@@ -95,7 +96,10 @@ class Operations:
                   "forward": config.get("forward", []),
                   "socks": [row["listen"] for row in config.get("socks5", [])],
                   "kcp": {"mode": kcp["mode"], "mtu": kcp["mtu"], "conn": config["transport"]["conn"],
-                          "block": kcp.get("block") or "aes", "link_limit": link_limit},
+                          "block": kcp.get("block") or "aes", "link_limit": link_limit,
+                          "keepalive": kcp.get("smuxkalive") or 2, "timeout": kcp.get("smuxktimeout") or 8,
+                          "fec": [kcp["dshard"], kcp["pshard"]] if kcp.get("dshard") else None,
+                          "options": {field: kcp[field] for field in (*KCP_NUMERIC, *KCP_BOOLEAN) if field in kcp}},
                   "native_checked": self.native_validation(config)}
         return report
 

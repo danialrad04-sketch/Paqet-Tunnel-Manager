@@ -42,16 +42,19 @@ from panel_common import (
     unit,
 )
 from tunnel_config import (
-    KCP_BOOLEAN,
-    KCP_NUMERIC,
+    DEFAULT_MTU,
+    KCP_PROFILES,
+    MIN_GUIDED_MTU,
     MODES,
     config_role,
     coordinates,
     parse_configuration,
     service_config_path,
+    set_kcp_options,
     summary,
     validate,
     validate_configuration,
+    validate_kcp,
 )
 from tunnel_state import (
     TunnelFiles,
@@ -228,8 +231,10 @@ class Manager:
             self.set_create_network(config, port)
             link_limit = self.operations.kcp_link_limit(self.operations.link_mtu(config["network"]["interface"]))
             kcp = config["transport"]["kcp"]
-            if data.get("auto_mtu") is True and link_limit is not None and 256 <= link_limit < kcp["mtu"]:
-                kcp["mtu"] = link_limit
+            if data.get("auto_mtu", True) is True and link_limit is not None:
+                if link_limit < MIN_GUIDED_MTU:
+                    raise Problem("ظرفیت MTU رابط برای ساخت خودکار تونل کافی نیست.")
+                kcp["mtu"] = min(kcp["mtu"], link_limit)
             report = self.operations.review_creation(name, port, config, sockets, link_limit)
             if preview:
                 return report
@@ -256,7 +261,8 @@ class Manager:
                      f"ExecStopPost={helper} remove {name} {port}\n")
         definition = f"""[Unit]
 Description=Paqet Tunnel ({name})
-After=network.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=exec
@@ -442,18 +448,11 @@ WantedBy=multi-user.target
         kcp = mapping(transport.get("kcp"))
         if not kcp or config.get("role") not in ("server", "client"):
             raise Problem("پارامترهای KCP این سرویس پیدا نشد.")
-        changes = {}
-        for field in KCP_NUMERIC:
-            if field in data and data[field] != "":
-                raw = str(data[field])
-                if not re.fullmatch(r"[0-9]{1,10}", raw) or int(raw) > 2147483647:
-                    raise Problem(f"مقدار {field} معتبر نیست.")
-                changes[field] = int(raw)
-        for field in KCP_BOOLEAN:
-            if field in data and data[field] != "":
-                if data[field] not in ("true", "false"):
-                    raise Problem(f"مقدار {field} معتبر نیست.")
-                changes[field] = data[field] == "true"
+        updated_kcp = {**kcp, "mtu": mtu}
+        if mode:
+            updated_kcp["mode"] = mode
+        set_kcp_options(updated_kcp, data, remove_empty=True)
+        validate_kcp({**transport, "conn": conn, "kcp": updated_kcp})
         buffers = {}
         for field in ("sockbuf", "tcpbuf", "udpbuf"):
             if field in data:
@@ -469,9 +468,6 @@ WantedBy=multi-user.target
         if self.demo:
             self.operations.remember(name, self.full_config(name)["yaml"])
             self.demo_backups[name] = deepcopy(config)
-        for field in (*KCP_NUMERIC, *KCP_BOOLEAN):
-            if data.get(field) == "":
-                kcp.pop(field, None)
         for field, value in buffers.items():
             settings = transport
             if field == "sockbuf":
@@ -486,11 +482,7 @@ WantedBy=multi-user.target
             config.setdefault("log", {})["level"] = level
         elif level == "":
             mapping(config.get("log")).pop("level", None)
-        kcp.update(changes)
-        if mode:
-            kcp["mode"] = mode
-        kcp["mtu"] = mtu
-        transport["conn"] = conn
+        transport.update(conn=conn, kcp=updated_kcp)
         if not self.demo:
             self.save_config(name, path, original, config)
 
@@ -663,29 +655,43 @@ WantedBy=multi-user.target
         kcp = mapping(transport.get("kcp"))
         if config.get("role") not in ("client", "server") or not kcp:
             raise Problem("تنظیمات KCP این تونل پیدا نشد.")
-        mtu = number(kcp.get("mtu") or 1350, 50, 1500, "MTU")
-        before = {"mode": kcp.get("mode") or "fast", "mtu": mtu}
-        profile = {"mode": "fast2", "mtu": min(mtu, 1280)}
+        mtu = number(kcp.get("mtu") or DEFAULT_MTU, 50, 1500, "MTU")
+        request = data if data is not None else {}
+        preset = request.get("preset", "resilient")
+        if not isinstance(preset, str) or preset not in KCP_PROFILES:
+            raise Problem("پروفایل KCP معتبر نیست.")
+        profile = dict(KCP_PROFILES[preset])
+        profile["mtu"] = min(profile["mtu"], mtu)
+        if "smuxktimeout" in profile:
+            profile["smuxktimeout"] = max(profile["smuxktimeout"], kcp.get("smuxktimeout") or 8,
+                                         kcp.get("smuxkalive") or 2)
+        interface = mapping(config.get("network")).get("interface")
+        link_mtu = self.operations.link_mtu(interface) if interface else None
         if config["role"] == "client":
-            # Use the measured ceiling when supplied by the existing preflight.
             report = self.operations.preflight(name)
             if report["route"]["matches"] is False:
                 raise Problem("رابط یا IPv4 واقعی با تنظیمات تونل فرق دارد. ابتدا مسیر شبکه را بررسی کنید.")
-            ceilings = [value for value in (report.get("suggested_mtu"),
-                        self.operations.kcp_link_limit(report.get("interface_mtu"))) if value is not None]
-            if ceilings:
-                profile["mtu"] = min(profile["mtu"], *ceilings)
-            if profile["mtu"] < 256:
-                raise Problem("ظرفیت MTU این مسیر پایین‌تر از محدودهٔ پروفایل بازی است.")
-        changed = {key: value for key, value in profile.items() if kcp.get(key) != value}
-        if data is not None:
+            link_mtu = report.get("interface_mtu")
+            suggested = report.get("suggested_mtu")
+            if suggested is not None:
+                profile["mtu"] = min(profile["mtu"], suggested)
+        limit = self.operations.kcp_link_limit(link_mtu)
+        if limit is not None:
+            profile["mtu"] = min(profile["mtu"], limit)
+        if profile["mtu"] < MIN_GUIDED_MTU:
+            raise Problem("ظرفیت MTU این مسیر پایین‌تر از محدودهٔ پروفایل است.")
+        before = {"mode": kcp.get("mode") or "fast", "mtu": mtu}
+        if "smuxktimeout" in profile:
+            before["smuxktimeout"] = kcp.get("smuxktimeout") or 8
+        changed = any(value != before[field] for field, value in profile.items())
+        if data is not None and data.get("action") != "preview":
             if current["revision"] != data.get("revision") or profile != data.get("profile"):
                 raise Problem("پروفایل یا تنظیمات تغییر کرده است. پیش‌نمایش را دوباره بگیرید.")
             if changed:
-                kcp.update(changed)
+                kcp.update(profile)
                 self.replace_config(name, {"revision": current["revision"], "yaml": yaml.safe_dump(config, sort_keys=False)})
-        return {"revision": current["revision"], "profile": profile, "before": before,
-                "changed": bool(changed)}
+        return {"revision": current["revision"], "preset": preset, "profile": profile, "before": before,
+                "changed": changed}
 
     def probe_core(self, name):
         config = self.parse_configuration(self.full_config(name)["yaml"])

@@ -770,11 +770,14 @@
         <details class="advanced">
           <summary><span data-icon="sliders"></span>تنظیمات پیشرفتهٔ KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary>
           <div class="form-grid">
-            <label class="field">حالت KCP<select name="mode" class="select" dir="ltr"><option>fast</option><option>normal</option><option>fast2</option><option>fast3</option><option>manual</option></select></label>
+            <label class="field">حالت KCP<select name="mode" class="select"><option value="fast">fast · متعادل</option><option value="normal">normal · سبک</option><option value="fast2">fast2 · پاسخ سریع‌تر</option><option value="fast3">fast3 · کم‌تأخیر</option><option value="manual">manual · دستی</option></select></label>
             <label class="field">MTU<input name="mtu" type="number" min="50" max="1500" value="1350" required dir="ltr"></label>
             <label class="field">تعداد اتصال KCP<input name="conn" type="number" min="1" max="256" value="1" required dir="ltr"></label>
             <label class="route-check wide"><input name="auto_mtu" type="checkbox" checked> محدود کردن MTU به ظرفیت رابط محلی</label>
           </div>
+          <details class="advanced" id="create-manual" hidden>
+            <summary>پارامترهای حالت دستی و FEC</summary><div class="form-grid" id="create-advanced-kcp"></div>
+          </details>
         </details>
         <details class="advanced"><summary>تنظیمات انتقال و گزارش</summary><div class="form-grid">
           <label class="field">رمزنگاری KCP<select name="block"><option value="">پیش‌فرض یا فایل اتصال</option><option>aes</option><option>aes-128-gcm</option><option>aes-128</option><option>aes-192</option><option>salsa20</option><option>blowfish</option><option>twofish</option><option>cast5</option><option>3des</option><option>tea</option><option>xtea</option><option>xor</option><option>sm4</option><option>none</option><option>null</option></select></label>
@@ -865,8 +868,12 @@
           <button class="btn outline sm" id="refresh-network" hidden><span data-icon="network"></span>بازتشخیص تنظیمات شبکه</button>
         </div>
         <section id="stability-section" class="advanced probe-box" hidden>
-          <div class="tool-row"><button type="button" class="btn outline sm" id="stability-preview"><span data-icon="sliders"></span>پیش‌نمایش پروفایل بازی</button><button type="button" class="btn primary sm" id="stability-apply" hidden>اعمال روی این تونل</button></div>
-          <p class="muted">حالت fast2 و سقف اولیهٔ MTU برابر ۱۲۸۰. در سمت کلاینت، سقف رابط و آزمون مسیر هم بررسی می‌شود.</p>
+          <label class="field">پروفایل KCP<select id="stability-preset">
+            <option value="resilient">تحمل قطعی کوتاه · fast2</option><option value="balanced">متعادل · fast</option>
+            <option value="low-latency">کم‌تأخیر · fast3</option><option value="low-overhead">مصرف پردازنده کمتر · normal</option>
+          </select></label>
+          <p class="muted" id="stability-hint"></p>
+          <div class="tool-row"><button type="button" class="btn outline sm" id="stability-preview"><span data-icon="sliders"></span>پیش‌نمایش پروفایل</button><button type="button" class="btn primary sm" id="stability-apply" hidden>اعمال روی این تونل</button></div>
           <p id="stability-result" role="status"></p>
         </section>
         <section id="core-probe-section" class="advanced probe-box" hidden>

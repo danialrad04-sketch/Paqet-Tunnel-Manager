@@ -609,6 +609,8 @@ function displayGuidedReview(report) {
     [report.role === "server" ? "شنود Paqet" : "سرور خارج", report.endpoint, true],
     ["KCP", report.kcp.mode + " · MTU " + report.kcp.mtu + " · " + report.kcp.block + " · ×" + report.kcp.conn, true],
     ["سقف پیشنهادی MTU رابط", report.kcp.link_limit ?? "—", true],
+    ["فاصله و مهلت زنده‌بودن", digits.format(report.kcp.keepalive) + " / " + digits.format(report.kcp.timeout) + " ثانیه", false],
+    ["FEC", report.kcp.fec ? report.kcp.fec.join(" + ") : "خاموش", Boolean(report.kcp.fec)],
     ["اعتبارسنجی", report.native_checked ? "پنل و هستهٔ Paqet" : "پنل", false],
   ]) {
     const item = document.createElement("div");
@@ -829,7 +831,7 @@ const tuning = $("#tuning");
 const tune = $("#tune-form");
 const kcpFields = ["nodelay","interval","resend","nocongestion","rcvwnd","sndwnd","smuxbuf","streambuf",
   "dshard","pshard","smuxkalive","smuxktimeout","wdelay","acknodelay"];
-for (const key of kcpFields) {
+for (const container of [$("#advanced-kcp"), $("#create-advanced-kcp")]) for (const key of kcpFields) {
   const label = document.createElement("label");
   label.textContent = key;
   label.className = "field";
@@ -840,8 +842,14 @@ for (const key of kcpFields) {
   if (boolean) field.append(new Option("پیش‌فرض", ""), new Option("true"), new Option("false"));
   else { field.type = "number"; field.min = "0"; field.max = "2147483647"; field.placeholder = "پیش‌فرض"; }
   label.append(field);
-  $("#advanced-kcp").append(label);
+  container.append(label);
 }
+function showManualKCP() {
+  const manual = create.elements.mode.value === "manual";
+  $("#create-manual").hidden = !manual;
+  $("#create-advanced-kcp").querySelectorAll("input,select").forEach(field => { field.disabled = !manual; });
+}
+create.elements.mode.addEventListener("change", showManualKCP);
 tune.onsubmit = async (event) => {
   event.preventDefault();
   const submit = tune.querySelector("[type=submit]");
@@ -871,24 +879,37 @@ tuning.addEventListener("toggle", () => {
   for (const key of kcpFields) tune.elements[key].value = tunnel.advanced?.[key] ?? "";
 });
 let stabilityReport;
+const stabilityPreset = $("#stability-preset");
+const stabilityHints = {
+  resilient:"سقف اولیهٔ MTU برابر ۱۲۸۰ و مهلت زنده‌بودن دست‌کم ۱۶ ثانیه است. قطع کوتاه مسیر فرصت بیشتری برای بازیابی دارد.",
+  balanced:"حالت fast نقطهٔ شروع تونل تازه است. تعداد اتصال، رمزنگاری و تنظیمات FEC فعلی حفظ می‌شوند.",
+  "low-latency":"fast3 ارسال مجدد را زودتر بررسی می‌کند. مصرف پردازنده و ترافیک کنترلی روی مسیر شلوغ می‌تواند بیشتر شود.",
+  "low-overhead":"normal فاصلهٔ بیشتری بین به‌روزرسانی‌های KCP دارد و برای تونل کم‌فشار مناسب است.",
+};
 
 function clearStability() {
   stabilityReport = undefined;
   $("#stability-apply").hidden = true;
   $("#stability-result").textContent = "";
+  $("#stability-hint").textContent = stabilityHints[stabilityPreset.value];
 }
+stabilityPreset.addEventListener("change", clearStability);
 
 $("#stability-preview").onclick = async () => {
   const name = selected, button = $("#stability-preview"), output = $("#stability-result");
+  const preset = stabilityPreset.value;
   clearStability();
   button.disabled = true;
   output.textContent = "در حال بررسی MTU و تنظیمات تونل…";
   try {
-    const report = await api("tunnels/" + name + "/stability");
-    if (name !== selected) return;
+    const report = await api("tunnels/" + name + "/stability", {action:"preview", preset});
+    if (name !== selected || preset !== stabilityPreset.value) return;
     stabilityReport = report;
     output.textContent = "فعلی " + report.before.mode + " · MTU " + report.before.mtu +
       " | پیشنهادی " + report.profile.mode + " · MTU " + report.profile.mtu;
+    if (report.profile.smuxktimeout) {
+      output.textContent += " · مهلت زنده‌بودن " + digits.format(report.profile.smuxktimeout) + " ثانیه";
+    }
     if (!report.changed) output.textContent += " · همین تنظیمات فعال‌اند.";
     $("#stability-apply").hidden = !report.changed;
   } catch (error) {
@@ -902,7 +923,7 @@ $("#stability-apply").onclick = async () => {
   if (!agreed || !report || selected !== name) return;
   button.disabled = true;
   try {
-    await api("tunnels/" + name + "/stability", {revision:report.revision, profile:report.profile});
+    await api("tunnels/" + name + "/stability", {revision:report.revision, preset:report.preset, profile:report.profile});
     if (name === selected) {
       clearStability();
       $("#stability-result").textContent = "پروفایل ذخیره شد. آزمون KCP را دوباره اجرا کن.";
@@ -1056,6 +1077,7 @@ document.querySelectorAll("[data-close]").forEach((button) => {
 document.querySelectorAll("[data-create]").forEach((button) => {
   button.onclick = () => {
     create.reset();
+    showManualKCP();
     peerTransport = undefined;
     peerFileLoading = false;
     $("#guided-connection").open = false;
@@ -1136,6 +1158,8 @@ $("#peer-file").onchange = async (event) => {
     for (const name of ["remote", "port", "key"]) create.elements[name].value = "";
     create.elements.mode.value = "fast";
     for (const name of ["mtu", "conn"]) create.elements[name].value = create.elements[name].defaultValue;
+    for (const name of kcpFields) create.elements[name].value = "";
+    showManualKCP();
     peerTransport = undefined;
   }
   peerFileLoading = Boolean(file);
@@ -1157,6 +1181,8 @@ $("#peer-file").onchange = async (event) => {
     create.elements.mode.value = kcp.mode || "fast";
     create.elements.mtu.value = kcp.mtu || 1350;
     create.elements.conn.value = profile.transport.conn || 1;
+    for (const name of kcpFields) create.elements[name].value = kcp[name] ?? "";
+    showManualKCP();
     peerTransport = profile.transport;
     $("#guided-connection").open = false;
     $("#peer-status").textContent = profile.address
