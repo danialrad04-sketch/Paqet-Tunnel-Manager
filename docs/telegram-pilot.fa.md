@@ -132,3 +132,5 @@ sudo bash bootstrap-web.sh --telegram-retire-legacy
 ```bash
 sudo bash bootstrap-web.sh --telegram-owner
 ```
+
+برای به‌روزرسانی کنترلر موجود روی خارج، فایل تازهٔ `bootstrap-web.sh` را بگیرید و `sudo bash bootstrap-web.sh --telegram-controller-update` را اجرا کنید. این مسیر فایل تنظیمات فعلی را دوباره استفاده می‌کند و بازراه‌اندازی فقط برای سرویس ربات انجام می‌شود.

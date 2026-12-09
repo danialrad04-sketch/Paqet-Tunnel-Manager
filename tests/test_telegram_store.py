@@ -592,3 +592,34 @@ class MigrationTest(unittest.TestCase):
         )
         with self.assertRaises(SystemExit):
             setup.pairing_data("unauthenticated input")
+
+    @unittest.skipUnless(worker, "requires psycopg")
+    def test_systemd_credential_copy_modes_preserve_manual_config_protection(self):
+        from unittest.mock import patch
+
+        config = {
+            "owner": 42,
+            "ingress": "iran",
+            "sales": False,
+            "terms": "terms",
+            "support": "support",
+            "nodes": {"iran": {"key": "a" * 64, "port": 8766}},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            systemd = directory / "credentials"
+            systemd.mkdir(mode=0o700)
+            source = directory / "config.json"
+            credential = systemd / "config.json"
+            for path in (source, credential):
+                path.write_text(json.dumps(config))
+                path.chmod(0o444)
+            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": str(systemd)}):
+                self.assertEqual(worker.config_from(credential), config)
+                with self.assertRaises(ValueError):
+                    worker.config_from(source)
+                credential.chmod(0o664)
+                with self.assertRaises(ValueError):
+                    worker.config_from(credential)
+                source.chmod(0o600)
+                self.assertEqual(worker.config_from(source), config)

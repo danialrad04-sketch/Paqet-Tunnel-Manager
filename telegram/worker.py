@@ -97,9 +97,17 @@ def node(config, name, operation, **data):
 
 
 def config_from(path):
-    if path.stat().st_mode & 0o077:
-        raise ValueError("Protect the worker configuration with chmod 600")
-    config = json.loads(path.read_bytes())
+    credential_directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    # systemd controls access to the private credential directory. Its copy
+    # can have different file mode bits from the source settings file.
+    managed = bool(
+        credential_directory and path == Path(credential_directory) / "config.json"
+    )
+    with path.open("rb") as stream:
+        permissions = os.fstat(stream.fileno()).st_mode
+        if permissions & (0o022 if managed else 0o077):
+            raise ValueError("Protect the worker configuration with chmod 600")
+        config = json.load(stream)
     if (
         type(config["owner"]) is not int
         or config["owner"] <= 0

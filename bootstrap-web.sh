@@ -55,6 +55,11 @@ case ${1:-} in
         [[ $# == 1 ]] || { echo 'Select one Telegram migration role.' >&2; exit 2; }
         bash "$source_dir/telegram/install.sh" migrate "$role" </dev/tty
         ;;
+    --telegram-controller-update)
+        [[ $# == 1 ]] || { echo 'Select one Telegram operation.' >&2; exit 2; }
+        [[ -s /etc/paqet-telegram/config.json ]] || { echo 'Run --telegram-outside for initial setup.' >&2; exit 1; }
+        bash "$source_dir/telegram/install.sh" controller migrate
+        ;;
     --telegram-owner|--telegram-pairing-code|--telegram-retire-legacy)
         operation=${1#--telegram-}
         [[ $# == 1 ]] || { echo 'Select one Telegram operation.' >&2; exit 2; }
