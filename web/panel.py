@@ -772,6 +772,7 @@ def main():
     from panel_http import Panel, PanelServer, Sessions
     from relay import Relay
     from updates import Updates
+    from telegram_node import start_node
     from xray_service import XrayService
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -800,6 +801,7 @@ def main():
         asyncio.run_coroutine_threadsafe(server.gaming_dns.refresh_certificate(), server.relay.loop)
         server.updates = Updates(STATE, options.demo)
         server.sessions = Sessions(token)
+        bot_node = None if options.demo else start_node(server, STATE / "telegram-node.json")
 
         def terminate(_signal, _frame):
             raise SystemExit(0)
@@ -810,6 +812,9 @@ def main():
             server.serve_forever()
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
+            if bot_node:
+                bot_node.shutdown()
+                bot_node.server_close()
             server.gaming_dns.call("stop")
 
 

@@ -47,8 +47,20 @@ if (($# == 0)); then
     set -- --public-http
 fi
 download_release "$checkout"
-if [[ -d "$checkout/archive" ]]; then
-    bash "$checkout/archive/install-web.sh" "$@"
-else
-    bash "$checkout/repo/install-web.sh" "$@"
-fi
+source_dir=$checkout/repo
+[[ ! -d "$checkout/archive" ]] || source_dir=$checkout/archive
+case ${1:-} in
+    --telegram-iran|--telegram-outside)
+        role=${1#--telegram-}
+        [[ $# == 1 ]] || { echo 'Select one Telegram migration role.' >&2; exit 2; }
+        bash "$source_dir/telegram/install.sh" migrate "$role" </dev/tty
+        ;;
+    --telegram-owner|--telegram-pairing-code|--telegram-retire-legacy)
+        operation=${1#--telegram-}
+        [[ $# == 1 ]] || { echo 'Select one Telegram operation.' >&2; exit 2; }
+        bash "$source_dir/telegram/install.sh" "$operation" </dev/tty
+        ;;
+    *)
+        bash "$source_dir/install-web.sh" "$@"
+        ;;
+esac

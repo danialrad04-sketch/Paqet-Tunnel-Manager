@@ -404,18 +404,35 @@ class GamingDNS(dns_ops.DNSOperations):
                 label = "پشتیبان" if name == "backup" else "اصلی"
                 raise p.Problem(f"این بسته‌ها روی گیرندهٔ {label} فعال نیستند: {labels}")
 
-    async def customer(self, data):
+    async def customer(self, data, *, store_order=None):
         async with self.lock:
             if self.state.get("replica"):
                 raise p.Problem("مدیریت مشترکان روی ورودی اصلی انجام می‌شود.")
             customers = self.state["customers"].copy()
             action, key = data.get("action"), data.get("id")
             current = customers.get(key) if isinstance(key, str) else None
+            if store_order is not None:
+                if not isinstance(store_order, str) or not re.fullmatch(r"[a-f0-9]{32}", store_order):
+                    raise p.Problem("شناسهٔ سفارش معتبر نیست.")
+                key = store_order[:16]
+                current = customers.get(key)
+                if current is not None and current.get("store_order") != store_order:
+                    raise p.Problem("شناسهٔ مشترک قبلاً تخصیص یافته است.")
+                if action == "save":
+                    if current is not None:
+                        return {"id": key}
+                    if not self.store_capacity():
+                        raise p.Problem("صدور اشتراک روی این ورودی فعلاً ممکن نیست.")
+                elif action == "suspend":
+                    if current and current["enabled"]:
+                        action = "toggle"
+                    else:
+                        return {"id": key}
             if action == "save":
                 label = data.get("label", "")
                 if not isinstance(label, str) or not 1 <= len(label.strip()) <= 80 or not label.strip().isprintable():
                     raise p.Problem("نام مشتری بین ۱ تا ۸۰ نویسه لازم است.")
-                if key is not None and current is None:
+                if key is not None and current is None and store_order is None:
                     raise p.Problem("مشتری پیدا نشد.")
                 if len(customers) >= 250 and current is None:
                     raise p.Problem("حداکثر ۲۵۰ مشتری قابل ثبت است.")
@@ -443,6 +460,8 @@ class GamingDNS(dns_ops.DNSOperations):
                 key = key or secrets.token_hex(8)
                 customers[key] = {**(current or {}), "label": label.strip(), "addresses": addresses, "expires": expires,
                                   "plan": plan, "enabled": current["enabled"] if current else True, **options}
+                if store_order:
+                    customers[key]["store_order"] = store_order
                 if len(addresses) == 3:
                     customers[key].pop("activation_ip", None)
             elif current is None:
@@ -465,7 +484,36 @@ class GamingDNS(dns_ops.DNSOperations):
                         writer.close()
             if action == "delete":
                 self.tokens.pop(key, None)
-        return await self.view()
+        return {"id": key} if store_order else await self.view()
+
+    async def store_change(self, order, action, data):
+        return await self.customer({
+            "action": action, "days": data.get("days"), "quota_bytes": data.get("quota_bytes"),
+            "label": f"DNS · {order[:12]}", "addresses": [],
+        }, store_order=order)
+
+    def store_capacity(self):
+        settings = self.state["settings"]
+        if (self.state.get("replica") or settings.get("mode") == "origin"
+                or not self.activation_base() or not self.usage.ready or self.usage.error
+                or not all(item["ready"] for item in self.listener_status(settings))):
+            return 0
+        return max(0, 250 - len(self.state["customers"]))
+
+    async def store_status(self, order=None):
+        if order is None:
+            return {"slots": self.store_capacity()}
+        if not isinstance(order, str) or not re.fullmatch(r"[a-f0-9]{32}", order):
+            raise p.Problem("شناسه سفارش معتبر نیست.")
+        key = order[:16]
+        row = self.state["customers"].get(key)
+        if not row or row.get("store_order") != order:
+            raise p.Problem("اشتراک این سفارش پیدا نشد.")
+        view = self.customer_view(key, row, time.time())
+        result = {k: view[k] for k in ("status", "remaining_seconds", "quota_bytes", "usage")}
+        if view["status"] == "active":
+            result.update(await self.activation_link(key))
+        return result
 
     def listener_status(self, settings):
         if not settings["enabled"]:

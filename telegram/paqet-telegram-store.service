@@ -1,0 +1,25 @@
+[Unit]
+Description=Paqet Telegram storefront and owner console
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+TimeoutStartSec=115
+User=paqet-telegram
+Group=paqet-telegram
+LoadCredential=config.json:/etc/paqet-telegram/config.json
+ExecStart=/usr/bin/python3 -B /opt/paqet-telegram/worker.py --config %d/config.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -5350,22 +5350,7 @@ send_telegram_message() {
     fi
     
     # ============================================
-    # METHOD 2: Through behzad.workers.dev (Proxy)
-    # ============================================
-    if [ $success -ne 0 ]; then
-        response=$(curl -s --max-time 8 \
-            -X POST "https://telegram.behzad.workers.dev/bot$BOT_TOKEN/sendMessage" \
-            -H "Content-Type: application/json" \
-            -d "$(printf '{"chat_id":"%s","text":"%s","parse_mode":"%s"}' "$CHAT_ID" "$message" "$parse_mode")" 2>&1)
-        
-        if echo "$response" | grep -q '"ok":true'; then
-            success=0
-            echo "[$(date)] Message sent via behzad.workers.dev" >> "$BOT_LOG_FILE"
-        fi
-    fi
-    
-    # ============================================
-    # METHOD 3: Direct connection (No proxy)
+    # METHOD 2: Direct connection (No proxy)
     # ============================================
     if [ $success -ne 0 ]; then
         response=$(curl -s --max-time 5 \
@@ -5379,26 +5364,10 @@ send_telegram_message() {
         fi
     fi
     
-    # ============================================
-    # METHOD 4: Through workers.dev with URL-encoded (Last resort)
-    # ============================================
-    if [ $success -ne 0 ]; then
-        response=$(curl -s --max-time 8 \
-            -X POST "https://telegram.behzad.workers.dev/bot$BOT_TOKEN/sendMessage" \
-            --data-urlencode "chat_id=$CHAT_ID" \
-            --data-urlencode "text=$message" \
-            --data-urlencode "parse_mode=$parse_mode" 2>&1)
-        
-        if echo "$response" | grep -q '"ok":true'; then
-            success=0
-            echo "[$(date)] Message sent via workers.dev (URL-encoded)" >> "$BOT_LOG_FILE"
-        fi
-    fi
-    
     if [ $success -eq 0 ]; then
         return 0
     else
-        echo "[$(date)] Failed to send message. Last response: $response" >> "$BOT_LOG_FILE"
+        echo "[$(date)] Failed to send Telegram message" >> "$BOT_LOG_FILE"
         return 1
     fi
 }
@@ -5455,21 +5424,8 @@ send_alert() {
                 log "Alert sent via SOCKS5 proxy"
             fi
         fi
-        
-        # METHOD 2: Through behzad.workers.dev (JSON)
-        if [ $success -ne 0 ]; then
-            response=$(curl -s --max-time 8 \
-                -X POST "https://telegram.behzad.workers.dev/bot$BOT_TOKEN/sendMessage" \
-                -H "Content-Type: application/json" \
-                -d "$(printf '{"chat_id":"%s","text":"%s","parse_mode":"HTML"}' "$CHAT_ID" "$message")" 2>&1)
-            
-            if echo "$response" | grep -q '"ok":true'; then
-                success=0
-                log "Alert sent via behzad.workers.dev (JSON)"
-            fi
-        fi
-        
-        # METHOD 3: Direct connection
+
+        # METHOD 2: Direct connection
         if [ $success -ne 0 ]; then
             response=$(curl -s --max-time 5 \
                 -X POST "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" \
@@ -5481,25 +5437,11 @@ send_alert() {
                 log "Alert sent directly"
             fi
         fi
-        
-        # METHOD 4: Through workers.dev with URL-encoded
-        if [ $success -ne 0 ]; then
-            response=$(curl -s --max-time 8 \
-                -X POST "https://telegram.behzad.workers.dev/bot$BOT_TOKEN/sendMessage" \
-                --data-urlencode "chat_id=$CHAT_ID" \
-                --data-urlencode "text=$message" \
-                --data-urlencode "parse_mode=HTML" 2>&1)
-            
-            if echo "$response" | grep -q '"ok":true'; then
-                success=0
-                log "Alert sent via workers.dev (URL-encoded)"
-            fi
-        fi
-        
+
         if [ $success -eq 0 ]; then
             log "Alert delivered successfully"
         else
-            log "Failed to send alert after all methods. Last response: $response"
+            log "Failed to send Telegram alert"
         fi
     fi
 }

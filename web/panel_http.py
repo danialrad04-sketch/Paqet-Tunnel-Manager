@@ -12,6 +12,7 @@ import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlsplit
 
 import yaml
@@ -42,6 +43,7 @@ ARCHIVE_ROUTE = re.compile(rf"/api/archives/({EXISTING_NAME})/restore")
 class Sessions:
     def __init__(self, token: str):
         self.token_hash = self.digest(token)
+        self.lock = Lock()
         self.active: dict[str, float] = {}
         self.failures: list[float] = []
 
@@ -53,7 +55,8 @@ class Sessions:
         return self.active.get(session, 0) > time.monotonic()
 
     def revoke(self, session: str) -> None:
-        self.active.pop(session, None)
+        with self.lock:
+            self.active.pop(session, None)
 
     def can_attempt(self) -> bool:
         cutoff = time.monotonic() - LOGIN_WINDOW
@@ -61,20 +64,24 @@ class Sessions:
         return len(self.failures) < MAX_LOGIN_FAILURES
 
     def authenticate(self, token: object) -> str | None:
-        now = time.monotonic()
         if not isinstance(token, str) or not hmac.compare_digest(
             self.digest(token), self.token_hash
         ):
-            self.failures.append(now)
+            self.failures.append(time.monotonic())
             return None
-        self.active = {
-            session: expiry for session, expiry in self.active.items() if expiry > now
-        }
-        if len(self.active) >= MAX_SESSIONS:
-            self.active.pop(next(iter(self.active)))
-        session = secrets.token_urlsafe(32)
-        self.active[session] = now + SESSION_LIFETIME
-        return session
+        return self.issue()
+
+    def issue(self):
+        with self.lock:
+            now = time.monotonic()
+            self.active = {
+                session: expiry for session, expiry in self.active.items() if expiry > now
+            }
+            if len(self.active) >= MAX_SESSIONS:
+                self.active.pop(next(iter(self.active)))
+            session = secrets.token_urlsafe(32)
+            self.active[session] = now + SESSION_LIFETIME
+            return session
 
     @staticmethod
     def cookie(session: str = "") -> str:
