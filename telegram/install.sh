@@ -4,6 +4,44 @@ src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ $EUID == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 role=${1:-}
 mode=${2:-}
+configure_local_database() {
+    local connection socket_dirs port directory stage
+    local -a candidates
+    local -a psql_admin=(runuser -u postgres -- psql -X -w -v ON_ERROR_STOP=1 --dbname=postgres -At)
+    connection=$("${psql_admin[@]}" -F '|' -c "SELECT current_setting('port'), current_setting('unix_socket_directories')") || return
+    IFS='|' read -r port socket_dirs <<< "$connection"
+    [[ $port =~ ^[0-9]+$ ]] || { echo 'Cannot determine local PostgreSQL port.' >&2; return 1; }
+
+    local exists
+    exists=$("${psql_admin[@]}" -c "SELECT 1 FROM pg_roles WHERE rolname='paqet-telegram'") || return
+    if [[ $exists != 1 ]]; then
+        runuser -u postgres -- createuser --no-createdb --no-createrole --no-superuser paqet-telegram || return
+    fi
+    exists=$("${psql_admin[@]}" -c "SELECT 1 FROM pg_database WHERE datname='paqet_telegram'") || return
+    if [[ $exists != 1 ]]; then
+        runuser -u postgres -- createdb --owner=paqet-telegram paqet_telegram || return
+    fi
+
+    IFS=',' read -ra candidates <<< "$socket_dirs"
+    for directory in "${candidates[@]}"; do
+        [[ $directory =~ ^[[:space:]]*(/[a-zA-Z0-9_./-]+)[[:space:]]*$ ]] || continue
+        directory=${BASH_REMATCH[1]}
+        # Use a socket visible inside the service's private /tmp namespace.
+        [[ $directory != /tmp && $directory != /tmp/* &&
+           $directory != /var/tmp && $directory != /var/tmp/* && -S $directory/.s.PGSQL.$port ]] || continue
+        if runuser -u paqet-telegram -- env PGHOST="$directory" PGPORT="$port" PGCONNECT_TIMEOUT=5             /usr/bin/python3 -Bc 'import psycopg; psycopg.connect("dbname=paqet_telegram", user="paqet-telegram").close()'; then
+            stage=$(mktemp /etc/paqet-telegram/.postgres.XXXXXX) || return
+            printf 'PGHOST=%s\nPGPORT=%s\n' "$directory" "$port" > "$stage"
+            mv -f -- "$stage" /etc/paqet-telegram/postgres.env || return
+            echo "PostgreSQL connection verified at $directory on port $port."
+            return
+        fi
+    done
+    echo "The service account could not connect through the PostgreSQL Unix sockets for port $port." >&2
+    echo 'Check pg_lsclusters and use a PostgreSQL Unix socket outside private /tmp.' >&2
+    return 1
+}
+
 case $role:$mode in
     migrate:iran|migrate:outside)
         if systemctl is-active --quiet telegram-paqet-bot.service; then
@@ -84,18 +122,24 @@ PY
         if ! id paqet-telegram >/dev/null 2>&1; then
             useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin paqet-telegram
         fi
-        if [[ $(runuser -u postgres -- psql -Atc "SELECT 1 FROM pg_roles WHERE rolname='paqet-telegram'") != 1 ]]; then
-            runuser -u postgres -- createuser --no-createdb --no-createrole --no-superuser paqet-telegram
-        fi
-        if [[ $(runuser -u postgres -- psql -Atc "SELECT 1 FROM pg_database WHERE datname='paqet_telegram'") != 1 ]]; then
-            runuser -u postgres -- createdb --owner=paqet-telegram paqet_telegram
-        fi
         install -d -m 0755 /opt/paqet-telegram
         install -m 0644 "$src"/{worker,store,mini,card,setup}.py "$src"/{schema,card_schema}.sql /opt/paqet-telegram/
         if [[ ! -e /etc/paqet-telegram/config.json ]]; then
             setup_role=controller
             [[ $mode != migrate ]] || setup_role=migrate-controller
             /usr/bin/python3 -B /opt/paqet-telegram/setup.py "$setup_role"
+        fi
+        database_kind=$(/usr/bin/python3 -B - <<'PYDB'
+import json
+from pathlib import Path
+settings = json.loads(Path("/etc/paqet-telegram/config.json").read_bytes())
+print("local" if settings["database"] == "dbname=paqet_telegram" else "custom")
+PYDB
+        )
+        if [[ $database_kind == local ]]; then
+            configure_local_database
+        else
+            rm -f -- /etc/paqet-telegram/postgres.env
         fi
         install -m 0644 "$src/paqet-telegram-store.service" /etc/systemd/system/
         systemctl daemon-reload

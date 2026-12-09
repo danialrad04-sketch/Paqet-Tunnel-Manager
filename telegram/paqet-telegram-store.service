@@ -8,6 +8,7 @@ Type=notify
 TimeoutStartSec=115
 User=paqet-telegram
 Group=paqet-telegram
+EnvironmentFile=-/etc/paqet-telegram/postgres.env
 LoadCredential=config.json:/etc/paqet-telegram/config.json
 ExecStart=/usr/bin/python3 -B /opt/paqet-telegram/worker.py --config %d/config.json
 Restart=on-failure
