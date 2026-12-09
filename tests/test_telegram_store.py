@@ -558,6 +558,73 @@ class CommerceTest(unittest.TestCase):
         )
         self.assertEqual(issued, ["issue"])
 
+    def test_owner_and_customer_navigation_are_enforced_by_callback_role(self):
+        def event(uid, value, number):
+            self.bot.update(
+                {
+                    "update_id": number,
+                    "callback_query": {
+                        "id": str(number),
+                        "data": value,
+                        "from": {"id": uid},
+                        "message": {
+                            "chat": {"id": uid, "type": "private"},
+                            "message_id": number,
+                        },
+                    },
+                }
+            )
+
+        def buttons():
+            markup = self.calls[-1][1]["reply_markup"]["inline_keyboard"]
+            return {key.get("callback_data"): key for row in markup for key in row}
+
+        self.bot.home(2)
+        customer = buttons()
+        self.assertEqual(customer["shop"]["style"], "primary")
+        self.assertNotIn("admin", customer)
+        self.bot.home(1)
+        owner = buttons()
+        self.assertEqual(owner["network"]["style"], "primary")
+        self.assertNotIn("shop", owner)
+        event(2, "admin", 12)
+        self.assertIn("مخصوص مالک", self.calls[-1][1]["text"])
+        event(1, "shop", 13)
+        self.assertIn("داشبورد مدیریت", self.calls[-1][1]["text"])
+        self.assertNotIn("home", buttons())
+        event(2, "plan:pro", 14)
+        self.assertEqual(self.calls[-1][0], "sendMessage")
+        self.assertEqual(buttons()["buy:pro"]["style"], "success")
+        event(1, "sales", 15)
+        self.assertEqual(self.calls[-1][0], "editMessageText")
+
+    def test_owner_guided_plan_and_command_menu_migration(self):
+        self.bot.action(1, "prompt:plan", "form")
+        self.bot.message(1, "new 15 7 110 75", "submission")
+        self.assertEqual(
+            self.db.execute("SELECT retail FROM plans WHERE code='new'").fetchone()[
+                "retail"
+            ],
+            110,
+        )
+        self.bot.action(1, "toggle_plan:new:0", "toggle")
+        self.bot.action(1, "toggle_plan:new:0", "replay")
+        self.assertFalse(
+            self.db.execute("SELECT available FROM plans WHERE code='new'").fetchone()[
+                "available"
+            ]
+        )
+        worker.sync_commands(self.db, self.api, 1)
+        worker.sync_commands(self.db, self.api, 4)
+        self.assertIn(
+            ("deleteMyCommands", {"scope": {"type": "chat", "chat_id": 1}}), self.calls
+        )
+        owner_menu = self.calls[-1][1]
+        self.assertEqual(owner_menu["scope"], {"type": "chat", "chat_id": 4})
+        self.assertNotIn(
+            "terms", [command["command"] for command in owner_menu["commands"]]
+        )
+
 
 class MigrationTest(unittest.TestCase):
     def test_reads_legacy_without_executing_shell_and_only_trusts_private_recipient(

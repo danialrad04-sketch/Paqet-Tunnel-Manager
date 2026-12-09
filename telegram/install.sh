@@ -123,7 +123,7 @@ PY
             useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin paqet-telegram
         fi
         install -d -m 0755 /opt/paqet-telegram
-        install -m 0644 "$src"/{worker,store,mini,card,setup}.py "$src"/{schema,card_schema}.sql /opt/paqet-telegram/
+        install -m 0644 "$src"/{worker,store,mini,card,chat_ui,setup}.py "$src"/{schema,card_schema}.sql /opt/paqet-telegram/
         if [[ ! -e /etc/paqet-telegram/config.json ]]; then
             setup_role=controller
             [[ $mode != migrate ]] || setup_role=migrate-controller

@@ -14,9 +14,11 @@ import time
 from pathlib import Path
 
 import card
+import chat_ui as ui
 import mini
 import psycopg
 import store
+from chat_ui import button
 
 LOGGER = logging.getLogger(__name__)
 
@@ -133,10 +135,6 @@ def config_from(path):
     return config
 
 
-def button(text, data):
-    return {"text": text, "callback_data": data}
-
-
 def send(api, uid, text, rows=()):
     args = {"reply_markup": {"inline_keyboard": rows}} if rows else {}
     api("sendMessage", chat_id=uid, text=text, protect_content=True, **args)
@@ -165,22 +163,55 @@ class Bot:
     def __init__(self, config, api, db, rpc=node):
         self.config, self.api, self.db, self.rpc = config, api, db, rpc
         self.owner = config["owner"]
+        self.edit_message = None
+        self.admin_draft = None
 
     def show(self, uid, text, rows=()):
-        send(self.api, uid, text, rows)
+        data = {
+            "chat_id": uid,
+            "text": ui.page_text(text),
+            "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        keyboard = [*rows]
+        if not any(
+            key.get("callback_data") in ("home", "admin")
+            for row in keyboard
+            for key in row
+        ):
+            keyboard.append([ui.footer(uid == self.owner)])
+        data["reply_markup"] = {"inline_keyboard": keyboard}
+        if self.edit_message is not None:
+            try:
+                self.api("editMessageText", message_id=self.edit_message, **data)
+                return
+            except RemoteError as error:
+                if (
+                    error.code == 400
+                    and "message is not modified" in error.reason.lower()
+                ):
+                    return
+                if error.code != 400:
+                    raise
+        self.api("sendMessage", protect_content=True, **data)
 
     def home(self, uid):
+        if uid == self.owner:
+            return self.dashboard(uid)
         user = store.account(self.db, uid)
         rows = [
-            [button("خرید DNS گیمینگ", "shop"), button("اشتراک‌های من", "subs")],
-            [button("سفارش‌های من", "orders"), button("حساب و اعتبار", "account")],
-            [button("راهنمای راه‌اندازی", "help"), button("پشتیبانی", "support")],
+            [button("مشاهدهٔ پلن‌های DNS گیمینگ", "shop")],
+            [button("اشتراک‌های من", "subs"), button("سفارش‌های من", "orders")],
+            [button("حساب و اعتبار", "account"), button("پشتیبانی", "support")],
+            [button("راهنمای راه‌اندازی DNS", "help")],
         ]
         if user["reseller"]:
-            rows.append([button("میز نمایندگی", "dealer")])
-        if uid == self.owner:
-            rows.append([button("داشبورد مدیریت", "admin")])
-        self.show(uid, "به فروشگاه DNS گیمینگ خوش آمدید. از کجا شروع کنیم؟", rows)
+            rows.insert(1, [button("میز نمایندگی", "dealer")])
+        self.show(
+            uid,
+            "🎮 فروشگاه DNS گیمینگ\n\nپلن مناسب دستگاهت را انتخاب کن. اگر قبلاً خریده‌ای، لینک راه‌اندازی و مصرف را از «اشتراک‌های من» ببین.",
+            rows,
+        )
 
     def orders(self, uid, subscriptions, offset):
         if not 0 <= offset <= 2_000_000:
@@ -202,13 +233,19 @@ class Bot:
             ]
             for r in rows[:8]
         ]
-        if len(rows) > 8:
-            buttons.append([button("صفحهٔ بعد", f"{route}:{offset + 8}")])
+        buttons.extend(ui.pager(route, offset, len(rows) > 8))
         self.show(
             uid,
-            ("اشتراک‌های من" if subscriptions else "سفارش‌های من")
-            if rows
-            else "هنوز موردی ثبت نشده است.",
+            ("🔑 اشتراک‌های من" if subscriptions else "🧾 سفارش‌های من")
+            + (
+                ("\n\nیک مورد را برای دیدن جزئیات انتخاب کن.")
+                if rows
+                else (
+                    "\n\nهنوز اشتراکی برای این حساب ثبت نشده است."
+                    if subscriptions
+                    else "\n\nهنوز سفارشی ثبت نکرده‌ای."
+                )
+            ),
             [*buttons, [button("بازگشت", "home")]],
         )
 
@@ -265,28 +302,50 @@ class Bot:
     def dashboard(self, uid):
         if uid != self.owner:
             raise store.Rejected("این بخش مخصوص مالک است.")
-        rows = self.db.execute(
-            "SELECT name,summary,slots,seen > now()-interval '90 seconds' AS fresh FROM nodes ORDER BY name"
-        ).fetchall()
-        totals = self.db.execute("""SELECT count(*) FILTER(WHERE state='paid') AS pending,
-                                 coalesce(sum(price) FILTER(WHERE channel='XTR' AND state IN ('credit','paid','active')),0) AS stars
-                                 FROM orders""").fetchone()
-        text = [
-            f"داشبورد مالک\nفروش پرداخت‌شده · {totals['stars']} ⭐\nدر صف تحویل · {totals['pending']}"
-        ]
-        for row in rows:
-            text.append(
-                f"{row['name']} · "
+        summary = self.db.execute("""SELECT
+            (SELECT count(*) FROM orders WHERE state='paid') AS delivery,
+            (SELECT count(*) FROM tickets WHERE NOT closed) AS tickets,
+            (SELECT count(*) FROM receipts WHERE status='review') +
+              (SELECT count(*) FROM card_payments WHERE state='review') AS reviews,
+            (SELECT count(*) FROM nodes WHERE seen > now()-interval '90 seconds' AND summary<>'قطع ارتباط') AS online
+            """).fetchone()
+        self.show(
+            uid,
+            "🛠 داشبورد مالک\n\n"
+            f"🌐 گره‌های در دسترس · {summary['online']} از {len(self.config['nodes'])}\n"
+            f"📦 سفارش در صف تحویل · {summary['delivery']}\n"
+            f"💳 پرداخت در صف بررسی · {summary['reviews']}\n"
+            f"💬 تیکت باز · {summary['tickets']}",
+            [
+                [button("مدیریت سرورها", "network")],
+                [button("پلن‌ها و تعرفه", "plans"), button("سفارش‌ها", "sales")],
+                [button("مشتریان", "customers"), button("نمایندگی و اعتبار", "manage")],
+                [button("امور مالی", "finance"), button("تیکت‌ها", "support")],
+                [button("تازه‌سازی داشبورد", "admin", icon="🔄")],
+            ],
+        )
+
+    def network(self, uid):
+        statuses = self.db.execute("""SELECT name,summary,slots,seen > now()-interval '90 seconds' AS fresh
+                                      FROM nodes ORDER BY name""").fetchall()
+        labels = ["🌐 مدیریت سرورها"]
+        if not statuses:
+            labels.append("هنوز وضعیت گره‌ها دریافت نشده است.")
+        for row in statuses:
+            current = row["fresh"] and row["summary"] != "قطع ارتباط"
+            labels.append(
+                f"{'🟢' if current else '🔴'} {row['name']}\n"
                 + (
-                    f"{row['summary']} · {row['slots']} جای خالی"
-                    if row["fresh"]
-                    else "پایش قدیمی است"
+                    f"{row['summary']}\nظرفیت ثبت DNS · {row['slots']}"
+                    if current
+                    else "گره در دسترس نیست یا وضعیت آن قدیمی است."
                 )
             )
-        rows = [
+        links = [
             [
                 {
-                    "text": f"پنل کامل · {name}",
+                    "text": f"⚙️ پنل کامل · {name}",
+                    "style": "primary",
                     "web_app": {
                         "url": self.config["mini_url"] + "/telegram/open/" + name
                     },
@@ -297,20 +356,72 @@ class Bot:
         ]
         self.show(
             uid,
-            "\n".join(text),
-            [
-                *rows,
-                [button("مشتریان", "customers"), button("سفارش‌های فروشگاه", "sales")],
+            "\n\n".join(labels),
+            [*links, [button("تازه‌سازی وضعیت", "network", icon="🔄")]],
+        )
+
+    def finance(self, uid):
+        totals = self.db.execute("""SELECT
+          coalesce(sum(price) FILTER(WHERE channel='XTR'),0) AS stars,
+          coalesce(sum(price) FILTER(WHERE channel='IRR'),0) AS rial
+          FROM orders WHERE state IN ('credit','paid','active')""").fetchone()
+        rows = [[button("بررسی پرداخت‌های Stars", "reviews")]]
+        if self.config.get("card_url"):
+            rows.extend(
                 [
-                    button("مدیریت تعرفه و نماینده", "manage"),
-                    button("بررسی پرداخت‌ها", "reviews"),
+                    [button("رسیدهای کارت‌به‌کارت", "card_receipts")],
+                    [button("ساخت لینک کارت‌به‌کارت", "prompt:cardorder")],
+                ]
+            )
+        self.show(
+            uid,
+            f"💰 امور مالی\n\nپرداخت‌های ثبت‌شده\n⭐ Stars · {totals['stars']:,}\n💳 ریال · {totals['rial']:,}",
+            rows,
+        )
+
+    def plan_admin(self, uid, code):
+        if code:
+            row = self.db.execute(
+                "SELECT * FROM plans WHERE code=%s", (code,)
+            ).fetchone()
+            if not row:
+                raise store.Rejected("پلن پیدا نشد.")
+            active = row["available"]
+            return self.show(
+                uid,
+                f"📦 پلن {code}\n\n"
+                f"{row['days']} روز · {row['gib']} GiB\n"
+                f"قیمت فروش {row['retail']} ⭐ · قیمت نماینده {row['wholesale']} ⭐",
+                [
+                    [button("ویرایش پلن", "prompt:plan:" + code)],
+                    [
+                        button(
+                            "بستن فروش پلن" if active else "بازکردن فروش پلن",
+                            f"toggle_plan:{code}:{int(not active)}",
+                            style="danger" if active else "success",
+                        )
+                    ],
+                    [button("فهرست پلن‌ها", "plans")],
                 ],
-                *(
-                    [[button("رسیدهای کارت‌به‌کارت", "card_receipts")]]
-                    if self.config.get("card_url")
-                    else []
-                ),
-                [button("بازخوانی", "admin"), button("خانه", "home")],
+            )
+        rows = self.db.execute(
+            "SELECT code, available FROM plans ORDER BY code"
+        ).fetchall()
+        self.show(
+            uid,
+            "📦 پلن‌ها و تعرفه‌ها",
+            [
+                [button("تعریف پلن", "prompt:plan")],
+                *[
+                    [
+                        button(
+                            row["code"],
+                            "plan_admin:" + row["code"],
+                            icon="🟢" if row["available"] else "⚪",
+                        )
+                    ]
+                    for row in rows
+                ],
             ],
         )
 
@@ -367,7 +478,17 @@ class Bot:
         labels.append(
             f"پس از تطبیق در حساب بانکی، تأیید با شمارهٔ پیگیری واقعی\n/confirmcard {arg} TRACKING"
         )
-        self.show(uid, "\n".join(labels), [[button("رد رسید", "card_reject:" + arg)]])
+        self.show(
+            uid,
+            "\n".join(labels),
+            [
+                [button("تأیید واریز", "prompt:confirmcard:" + arg, style="success")],
+                [
+                    button("رد رسید", "card_reject:" + arg),
+                    button("صف رسیدها", "card_receipts"),
+                ],
+            ],
+        )
         self.api.receipt_photo(uid, row["image"])
 
     def management(self, uid, action, arg):
@@ -427,8 +548,14 @@ class Bot:
             role = "نماینده" if client["reseller"] else "مشتری"
             return self.show(
                 uid,
-                f"حساب {arg} · {role}\nتعداد سفارش‌ها · {orders}\n"
-                f"تغییر گروه قیمت\n/dealer {arg} on|off\nتخصیص اعتبار\n/grant {arg} CODE COUNT REASON",
+                f"👤 حساب {arg}\n\nنقش · {role}\nتعداد سفارش‌ها · {orders}",
+                [
+                    [
+                        button("تغییر نقش", "prompt:dealer:" + arg),
+                        button("افزایش اعتبار", "prompt:grant:" + arg),
+                    ],
+                    [button("فهرست مشتریان", "customers")],
+                ],
             )
         if action == "sale":
             row = self.db.execute("SELECT * FROM orders WHERE id=%s", (arg,)).fetchone()
@@ -436,10 +563,26 @@ class Bot:
                 raise store.Rejected("سفارش پیدا نشد.")
             return self.show(
                 uid,
-                f"سفارش {arg}\nخریدار · {row['buyer']}\nپلن · {row['code']}\n"
-                f"مبلغ · {row['price']} {row['channel']}\nوضعیت · {STATE[row['state']]}\n"
-                f"بازپرداخت · /refund {arg}",
-                [[button("حساب مشتری", f"customer:{row['buyer']}")]],
+                f"🧾 سفارش {arg}\n\nخریدار · {row['buyer']}\nپلن · {row['code']}\n"
+                f"مبلغ · {row['price']:,} {row['channel']}\nوضعیت · {STATE[row['state']]}",
+                [
+                    [button("حساب مشتری", f"customer:{row['buyer']}")],
+                    *(
+                        [
+                            [
+                                button(
+                                    "بازپرداخت Stars",
+                                    "refund_preview:" + arg,
+                                    style="danger",
+                                )
+                            ]
+                        ]
+                        if row["channel"] == "XTR"
+                        and row["state"] in ("credit", "paid", "active")
+                        else []
+                    ),
+                    [button("فهرست سفارش‌ها", "sales")],
+                ],
             )
         offset = int(arg or 0)
         if not 0 <= offset <= 2_000_000:
@@ -472,8 +615,9 @@ class Bot:
                 ]
                 for r in rows[:8]
             ]
-        if len(rows) > 8:
-            keys.append([button("بعدی", f"{action}:{offset + 8}")])
+        keys.extend(ui.pager(action, offset, len(rows) > 8))
+        if action == "customers":
+            keys.insert(0, [button("جست‌وجو با شناسه", "prompt:customer")])
         self.show(
             uid,
             "مشتریان فروشگاه" if action == "customers" else "سفارش‌های فروشگاه",
@@ -482,15 +626,26 @@ class Bot:
 
     def support(self, uid, action, arg):
         if action == "support":
+            offset = int(arg or 0)
+            if not 0 <= offset <= 2_000_000:
+                raise store.Rejected("صفحه معتبر نیست.")
+            self.db.execute("DELETE FROM compose WHERE uid=%s", (uid,))
             rows = self.db.execute(
-                "SELECT id,closed FROM tickets WHERE uid=%s OR %s=%s ORDER BY id DESC LIMIT 10",
-                (uid, uid, self.owner),
+                """SELECT id,closed FROM tickets WHERE uid=%s OR %s=%s
+                   ORDER BY closed,id DESC LIMIT 9 OFFSET %s""",
+                (uid, uid, self.owner, offset),
             ).fetchall()
             return self.show(
                 uid,
-                self.config["support"],
+                "💬 صف پشتیبانی"
+                if uid == self.owner
+                else "💬 پشتیبانی\n\n" + self.config["support"],
                 [
-                    [button("تیکت جدید", "newticket")],
+                    *(
+                        [[button("تیکت جدید", "newticket")]]
+                        if uid != self.owner
+                        else []
+                    ),
                     *[
                         [
                             button(
@@ -499,8 +654,9 @@ class Bot:
                                 f"ticket:{r['id']}",
                             )
                         ]
-                        for r in rows
+                        for r in rows[:8]
                     ],
+                    *ui.pager("support", offset, len(rows) > 8),
                 ],
             )
         ticket = None
@@ -536,14 +692,69 @@ class Bot:
         )
         self.show(
             uid,
-            f"تیکت {arg}\n" + text[-3600:],
+            f"💬 تیکت {arg}\n\n" + text[-3500:],
             []
             if ticket["closed"]
             else [[button("پاسخ", "reply:" + arg), button("بستن", "close:" + arg)]],
         )
 
+    def admin_prompt(self, uid, arg):
+        task, _, context = arg.partition(":")
+        if task not in ui.PROMPTS:
+            raise store.Rejected("فرم پیدا نشد.")
+        title, instructions, example = ui.PROMPTS[task]
+        self.db.execute("DELETE FROM compose WHERE uid=%s", (uid,))
+        self.admin_draft = task, context
+        self.show(
+            uid,
+            f"✍️ {title}\n\n{instructions}\nنمونه · {example}"
+            + (f"\nشناسه یا پلن فعلی · {context}" if context else ""),
+            [[button("انصراف", "cancel")]],
+        )
+
+    def confirm_refund(self, uid, order_id):
+        if not re.fullmatch(r"[a-f0-9]{32}", order_id):
+            raise store.Rejected("شناسهٔ سفارش معتبر نیست.")
+        self.show(
+            uid,
+            f"↩️ بازپرداخت سفارش\n\nبازپرداخت کامل و بستن اشتراک را تأیید می‌کنید؟\n{order_id}",
+            [
+                [
+                    button("تأیید بازپرداخت", "refund:" + order_id),
+                    button("انصراف", "sale:" + order_id),
+                ]
+            ],
+        )
+
     def action(self, uid, value, source):
         action, _, arg = value.partition(":")
+        owner = uid == self.owner
+        if not owner and action in ui.ADMIN:
+            raise store.Rejected("این بخش مخصوص مالک است.")
+        if owner and (action in ui.CUSTOMER or action == "newticket"):
+            raise store.Rejected("حساب مالک از داشبورد مدیریت استفاده می‌کند.")
+        if owner and action != "prompt":
+            self.admin_draft = None
+        if action in ("network", "finance"):
+            return (self.network if action == "network" else self.finance)(uid)
+        if action in ("plans", "plan_admin"):
+            return self.plan_admin(uid, arg)
+        if action == "toggle_plan":
+            code, _, state = arg.partition(":")
+            if state not in ("0", "1"):
+                raise store.Rejected("وضعیت پلن معتبر نیست.")
+            self.db.execute(
+                """UPDATE plans SET available=%s,version=version+1
+                               WHERE code=%s AND available<>%s""",
+                (state == "1", code, state == "1"),
+            )
+            return self.plan_admin(uid, code)
+        if action == "prompt":
+            return self.admin_prompt(uid, arg)
+        if action == "cancel":
+            return self.dashboard(uid)
+        if action == "refund_preview":
+            return self.confirm_refund(uid, arg)
         if action in ("card_receipts", "card_view", "card_reject"):
             return self.receipts(uid, action, arg)
         if action in (
@@ -569,12 +780,21 @@ class Bot:
         if action == "refund" and uid == self.owner:
             store.refund(self.db, arg)
             return self.show(uid, "بازپرداخت در صف قرار گرفت.")
-        if action == "manage" and uid == self.owner:
+        if action == "manage":
+            count = self.db.execute(
+                "SELECT count(*) AS n FROM accounts WHERE reseller"
+            ).fetchone()["n"]
             return self.show(
                 uid,
-                "فرمان‌های مالک\n/plan CODE DAYS GiB RETAIL WHOLESALE\n/hide CODE\n"
-                "/dealer TELEGRAM_ID on|off\n/grant TELEGRAM_ID CODE COUNT REASON\n"
-                "/refund ORDER_ID\nبازپرداخت به پرداخت‌کنندهٔ اصلی انجام می‌شود.",
+                f"🤝 نمایندگی و اعتبار\n\nنمایندهٔ فعال · {count}\nتعرفهٔ عمده برای هر پلن از «پلن‌ها و تعرفه» در دسترس است.",
+                [
+                    [button("تغییر نقش نماینده", "prompt:dealer")],
+                    [
+                        button("افزایش اعتبار", "prompt:grant"),
+                        button("مشتریان", "customers"),
+                    ],
+                    [button("تعرفهٔ عمده", "plans")],
+                ],
             )
         if action in ("shop", "plan", "buy", "credit", "unit"):
             if not self.config["sales"] and action != "unit":
@@ -584,14 +804,23 @@ class Bot:
             user = store.account(self.db, uid)
             price = "wholesale" if user["reseller"] else "retail"
             if action == "shop":
+                offset = int(arg or 0)
+                if not 0 <= offset <= 2_000_000:
+                    raise store.Rejected("صفحه معتبر نیست.")
                 plans = self.db.execute(
-                    "SELECT * FROM plans WHERE available ORDER BY retail,code"
+                    "SELECT * FROM plans WHERE available ORDER BY "
+                    + price
+                    + ",code LIMIT 9 OFFSET %s",
+                    (offset,),
                 ).fetchall()
                 return self.show(
                     uid,
-                    "پلن خود را انتخاب کنید."
-                    if plans
-                    else "هنوز پلنی برای فروش فعال نشده است.",
+                    "🎮 پلن‌های DNS گیمینگ\n\n"
+                    + (
+                        "مدت، حجم و قیمت هر پلن را ببین و یک گزینه انتخاب کن."
+                        if plans
+                        else "هنوز پلنی برای فروش فعال نشده است."
+                    ),
                     [
                         [
                             button(
@@ -599,8 +828,9 @@ class Bot:
                                 "plan:" + p["code"],
                             )
                         ]
-                        for p in plans
-                    ],
+                        for p in plans[:8]
+                    ]
+                    + ui.pager("shop", offset, len(plans) > 8),
                 )
             if action == "plan":
                 p = self.db.execute(
@@ -610,7 +840,7 @@ class Bot:
                     raise store.Rejected("پلن پیدا نشد.")
                 return self.show(
                     uid,
-                    f"{p['code']} · {p['days']} روز · {p['gib']} GiB\nتعرفه {p[price]} ⭐\n"
+                    f"📦 پلن {p['code']}\n\n🗓 مدت · {p['days']} روز\n📊 حجم · {p['gib']} GiB\n💰 قیمت · {p[price]} Stars\n\n"
                     + (
                         "خرید نمایندگی با کد تحویل یک‌بارمصرف"
                         if user["reseller"]
@@ -618,13 +848,14 @@ class Bot:
                     )
                     + "\nپیش از خرید شرایط سرویس را بخوانید.",
                     [
+                        [button("خرید اشتراک با Stars", "buy:" + arg)],
                         [
-                            button("شرایط سرویس", "terms"),
-                            button("خرید اعتبار یک واحدی", "credit:" + arg),
+                            button("استفاده از اعتبار", "unit:" + arg),
+                            button("خرید اعتبار", "credit:" + arg),
                         ],
                         [
-                            button("پرداخت با Stars", "buy:" + arg),
-                            button("مصرف یک واحد پلن", "unit:" + arg),
+                            button("شرایط سرویس", "terms"),
+                            button("همهٔ پلن‌ها", "shop", style=None, icon="◀️"),
                         ],
                     ],
                 )
@@ -673,14 +904,17 @@ class Bot:
             ).fetchall()
             return self.show(
                 uid,
-                f"شناسهٔ حساب · {uid}\nاعتبار سرویس\n"
+                f"👛 حساب و اعتبار\n\nشناسهٔ حساب · {uid}\n\nاعتبار قابل استفاده\n"
                 + (
                     "\n".join(f"{r['code']} · {r['n']} واحد" for r in balances)
                     or "۰ واحد"
                 ),
                 [
-                    [button("فعال‌سازی یک واحد · " + r["code"], "unit:" + r["code"])]
-                    for r in balances
+                    [{"text": "📋 کپی شناسهٔ حساب", "copy_text": {"text": str(uid)}}],
+                    *[
+                        [button("فعال‌سازی یک واحد · " + r["code"], "unit:" + r["code"])]
+                        for r in balances
+                    ],
                 ],
             )
         static = {
@@ -692,17 +926,49 @@ class Bot:
         raise store.Rejected("این گزینه در حساب شما در دسترس نیست.")
 
     def message(self, uid, text, source):
+        if uid == self.owner and self.admin_draft and not text.startswith("/"):
+            task, context = self.admin_draft
+            value = text.strip()
+            if task == "customer":
+                self.management(uid, task, value)
+            else:
+                values = value.split()
+                use_context = (
+                    task == "confirmcard"
+                    or (task in ("dealer", "grant") and not values[0].isdecimal())
+                    or (task == "plan" and len(values) == 4)
+                )
+                if context and use_context:
+                    values.insert(0, context)
+                required = {
+                    "plan": 5,
+                    "dealer": 2,
+                    "grant": 4,
+                    "cardorder": 3,
+                    "confirmcard": 2,
+                }[task]
+                if len(values) != required and not (
+                    task == "grant" and len(values) > required
+                ):
+                    raise store.Rejected("ورودی فرم کامل نیست. نمونهٔ فرم را بررسی کن.")
+                result = self.message(uid, f"/{task} " + " ".join(values), source)
+                self.admin_draft = None
+                return result
+            self.admin_draft = None
+            return
         if not text.startswith("/") and store.ticket_message(
             self.db, uid, self.owner, text.strip(), source
         ):
             return self.show(uid, "پیام شما ثبت شد.", [[button("پشتیبانی", "support")]])
         cmd, *args = text.split()
         cmd = cmd.partition("@")[0]
-        if cmd == "/claim" and len(args) == 1:
+        if cmd == "/claim" and len(args) == 1 and uid != self.owner:
             return self.detail(uid, store.claim(self.db, uid, args[0]))
         if cmd in ("/paysupport", "/support", "/terms"):
             return self.action(uid, "terms" if cmd == "/terms" else "support", source)
-        if cmd in ("/start", "/menu"):
+        if cmd in ("/start", "/menu", "/admin"):
+            if uid == self.owner:
+                self.admin_draft = None
             self.db.execute("DELETE FROM compose WHERE uid=%s", (uid,))
             return self.home(uid)
         if uid != self.owner:
@@ -752,18 +1018,7 @@ class Bot:
                 " ".join(args[3:]),
             )
         elif cmd == "/refund" and len(args) == 1:
-            if not re.fullmatch(r"[a-f0-9]{32}", args[0]):
-                raise store.Rejected("شناسهٔ سفارش معتبر نیست.")
-            return self.show(
-                uid,
-                f"بازپرداخت کامل سفارش {args[0]} و بستن اشتراک را تأیید می‌کنید؟",
-                [
-                    [
-                        button("تأیید بازپرداخت", "refund:" + args[0]),
-                        button("انصراف", "admin"),
-                    ]
-                ],
-            )
+            return self.confirm_refund(uid, args[0])
         else:
             return self.home(uid)
         self.show(uid, "درخواست ثبت شد.")
@@ -772,6 +1027,8 @@ class Bot:
         query = event.get("pre_checkout_query")
         if query:
             try:
+                if query["from"]["id"] == self.owner:
+                    raise store.Rejected("خرید از حساب مالک در دسترس نیست.")
                 if not self.config["sales"]:
                     raise store.Rejected("فروش فعلاً بسته است.")
                 store.checkout(self.db, query["from"]["id"], query)
@@ -804,8 +1061,16 @@ class Bot:
                     if error.code != 400:
                         raise
                 value = callback.get("data", "")
-                if value.partition(":")[0] in ("buy", "credit", "unit"):
+                action = value.partition(":")[0]
+                if action in ("buy", "credit", "unit"):
                     source = f"card:{uid}:{msg['message_id']}:{value}"
+                # A new plan or wallet card gets a fresh message ID for payment idempotency.
+                if msg.get("date") != 0 and action not in (
+                    "plan",
+                    "account",
+                    "card_view",
+                ):
+                    self.edit_message = msg["message_id"]
                 return self.action(uid, value, source)
             if "successful_payment" in msg:
                 return store.paid(self.db, uid, msg["successful_payment"], self.owner)
@@ -816,9 +1081,11 @@ class Bot:
             if msg.get("text", "").strip():
                 return self.message(uid, msg["text"], source)
         except store.Rejected as error:
-            self.show(uid, str(error), [[button("خانه", "home")]])
+            self.show(uid, str(error))
         except (ValueError, OverflowError):
-            self.show(uid, "قالب ورودی معتبر نیست.")
+            self.show(uid, "قالب ورودی معتبر نیست. نمونهٔ فرم را بررسی کن.")
+        finally:
+            self.edit_message = None
 
 
 def sample_nodes(db, config, rpc):
@@ -976,12 +1243,49 @@ def maintain(db, config, api, rpc=node):
         db.execute("DELETE FROM notices WHERE id=%s", (msg["id"],))
 
 
+def sync_commands(db, api, owner):
+    # The default list is neutral. Only the exact owner chat receives owner commands.
+    old = db.execute(
+        "SELECT value FROM bot_state WHERE name='command_owner'"
+    ).fetchone()
+    if old and old["value"] != owner:
+        api("deleteMyCommands", scope={"type": "chat", "chat_id": old["value"]})
+    for is_owner, scope in (
+        (False, {"type": "all_private_chats"}),
+        (True, {"type": "chat", "chat_id": owner}),
+    ):
+        api(
+            "setMyCommands",
+            scope=scope,
+            commands=[
+                {"command": name, "description": label}
+                for name, label in ui.COMMANDS[is_owner]
+            ],
+        )
+    db.execute(
+        """INSERT INTO bot_state(name,value) VALUES ('command_owner',%s)
+                  ON CONFLICT(name) DO UPDATE SET value=excluded.value""",
+        (owner,),
+    )
+
+
 def housekeeping(config, api, stop):
     next_sample = 0
+    commands_synced = False
+    next_sync = 0
     while not stop.is_set():
         try:
             with store.connect(config["database"]) as db:
                 while not stop.is_set():
+                    if not commands_synced and time.monotonic() >= next_sync:
+                        try:
+                            sync_commands(db, api, config["owner"])
+                            commands_synced = True
+                        except (RemoteError, OSError, http.client.HTTPException):
+                            LOGGER.warning(
+                                "Could not register Telegram commands, retrying"
+                            )
+                            next_sync = time.monotonic() + 60
                     if time.monotonic() >= next_sample:
                         sample_nodes(db, config, node)
                         next_sample = time.monotonic() + 30
