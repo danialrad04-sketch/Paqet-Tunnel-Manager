@@ -3,12 +3,13 @@ import { configureRelays, loadRelays, openRelay, quicAvailable, routeNames, upda
 import { configureGamingDNS, findGame, loadGameLibrary, loadGamingDNS } from "./gaming-dns.js";
 import { configureGameVPN, loadGameVPN } from "./game-vpn.js";
 import { configureUpdates, loadUpdates } from "./updates.js";
+import { loadServiceChecks } from "./service-checks.js";
 import { clearXrayProfiles, loadXrayService } from "./xray.js";
 
 const states = {active:"فعال", inactive:"متوقف", failed:"ناموفق", activating:"در حال شروع",
   deactivating:"در حال توقف", reloading:"در حال بارگذاری", unregistered:"بدون سرویس"};
 const roles = {server:"سرور", client:"کلاینت"};
-const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
+const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "service-checks":"دسترسی کاربران", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
 let tunnels = [];
 let selected;
 let loading = false;
@@ -366,6 +367,7 @@ function selectPage(page, {history = true, focus = false} = {}) {
   if (page === "gaming-dns") loadGamingDNS();
   if (page === "game-vpn") { loadGameVPN(); loadGameLibrary(); }
   if (page === "relays") loadRelays();
+  if (page === "service-checks") loadServiceChecks();
   if (page === "xray") loadXrayService();
   if (page === "updates") loadUpdates();
   if (page === "host" && !$("#host-network").hidden) loadReport();

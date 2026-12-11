@@ -182,6 +182,7 @@ After=network.target
 [Service]
 Type=exec
 EnvironmentFile=-$state_dir/http.env
+EnvironmentFile=-$state_dir/proxy.env
 ExecStart=$panel_python $panel_dir/panel.py
 Restart=on-failure
 RestartSec=3

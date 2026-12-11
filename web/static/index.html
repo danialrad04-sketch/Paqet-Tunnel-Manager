@@ -43,6 +43,7 @@
       <button data-page="xray"><span data-icon="layers"></span>Xray VLESS</button>
       <button data-page="game-vpn"><span data-icon="shield"></span>VPN بازی</button>
       <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
+      <button data-page="service-checks"><span data-icon="radar"></span>دسترسی کاربران</button>
       <button data-page="relays"><span data-icon="radar"></span>مسیرها و پایش</button>
     </nav>
     <div class="nav-label">مدیریت سرور</div>
@@ -325,7 +326,10 @@
       <section id="gaming-dns" class="page" hidden>
         <div class="page-head">
           <div><h1>DNS گیمینگ</h1><p class="muted">مدیریت سرویس، مشترکان و مسیر خروجی</p></div>
-          <button type="button" class="btn outline" data-dns-open="settings"><span data-icon="sliders"></span><span id="dns-settings-launch">راه‌اندازی سرویس</span></button>
+          <div class="inventory-actions">
+            <button type="button" class="btn outline" data-page-link="service-checks"><span data-icon="radar"></span>آزمون از دو سرور</button>
+            <button type="button" class="btn outline" data-dns-open="settings"><span data-icon="sliders"></span><span id="dns-settings-launch">راه‌اندازی سرویس</span></button>
+          </div>
         </div>
         <nav class="dns-workspace-nav" aria-label="بخش‌های DNS گیمینگ">
           <button type="button" class="btn" data-dns-tab="overview" aria-controls="dns-view-overview">نمای کلی</button>
@@ -693,6 +697,53 @@
             <p class="card-body muted">فایل‌ها حاوی اطلاعات اتصال خصوصی هستند.</p>
           </article>
         </div>
+      </section>
+
+      <section id="service-checks" class="page service-checks" hidden>
+        <div class="page-head">
+          <div><h2>دسترسی کاربران</h2><p class="muted">سلامت پاسارگارد، ورودی عمومی و DNS گیمینگ از این سرور و پنل مقابل</p></div>
+          <div class="inventory-actions">
+            <button type="button" class="btn primary" id="checks-run"><span data-icon="radar"></span>اجرای آزمون</button>
+            <button type="button" class="btn outline" id="checks-export" disabled><span data-icon="download"></span>گزارش JSON</button>
+          </div>
+        </div>
+        <p id="checks-error" class="error" role="alert" hidden></p>
+        <div class="check-results" id="checks-results" aria-live="polite"></div>
+        <div class="card">
+          <div class="card-head"><div><h3>مقصدهای آزمون</h3><p class="muted">نشانی‌ها را روی هر میزبان جدا تنظیم کنید. نشانی عمومی را در هر دو پنل وارد کنید تا مقایسه شود.</p></div></div>
+          <form id="checks-form" class="check-form">
+            <label>سلامت پاسارگارد <input dir="ltr" name="pasarguard" placeholder="http://127.0.0.1:8000" spellcheck="false"><small>نشانی پایه، بدون مسیر. درخواست به <code>/health</code> می‌رود.</small></label>
+            <label>ورودی عمومی کاربران <input dir="ltr" name="ingress" placeholder="tcp://access.example.org:443" spellcheck="false"><small>آزمون TCP با <code>tcp://</code> یا گواهی و TLS استاندارد با <code>tls://</code></small></label>
+            <label>DNS گیمینگ <input dir="ltr" name="dns" placeholder="dns://dns.example.org:53" spellcheck="false"><small>پاسخ DNS و وضعیت مجوز IP همین نقطه بررسی می‌شود.</small></label>
+            <label>دامنهٔ آزمون DNS <input dir="ltr" name="query" value="example.org" spellcheck="false" required></label>
+            <label>پورت محلی پنل مقابل <input type="number" dir="ltr" name="peer_port" placeholder="18765" min="1" max="65535"><small>پورت TCP روی همین سرور که از کانال خصوصی به پنل همتا می‌رسد.</small></label>
+            <label>کلید گزارش پنل مقابل <input type="password" dir="ltr" name="peer_key" maxlength="64" autocomplete="off" spellcheck="false"><small id="checks-pair-status">کلید را در پنل مقابل صادر کنید.</small></label>
+            <div class="inventory-actions"><button type="submit" class="btn outline">ذخیرهٔ مقصدها</button></div>
+          </form>
+        </div>
+        <details class="card check-pair">
+          <summary>اتصال خصوصی پنل مقابل</summary>
+          <p class="muted">اگر این سرور پنل ایران است، کلید گزارش را در اینجا صادر کنید و روی خارج ثبت کنید. آزمون همتا فقط از مقصدهایی استفاده می‌کند که همین‌جا تنظیم کرده‌اید.</p>
+          <div class="inventory-actions">
+            <button type="button" id="checks-rotate" class="btn outline">صدور کلید گزارش</button>
+            <button type="button" id="checks-disable" class="btn ghost" disabled>قطع دسترسی گزارش</button>
+          </div>
+          <label id="checks-key-box" hidden>کلید تازه <input id="checks-key" dir="ltr" readonly autocomplete="off"></label>
+          <p id="checks-receiver" class="muted"></p>
+        </details>
+        <details class="card check-pair">
+          <summary>آزمون از شبکهٔ واقعی کاربر</summary>
+          <p class="muted">گزارش پنل ایران از دید همان سرور است. برای بررسی اینترنت کاربر روی دستگاه او پورت عمومی را تست کنید و یک اتصال واقعی به سرویس بزنید.</p>
+          <div class="inventory-actions">
+            <a class="btn outline sm" href="/dns-check.py" download>دریافت ابزار آزمون کاربر</a>
+          </div>
+          <pre dir="ltr"><code id="checks-client-command">python3 dns-check.py --endpoint tcp://access.example.org:443 &gt; access-report.json</code></pre>
+          <label>باز کردن گزارش دستگاه کاربر <input type="file" id="checks-client-file" accept=".json,application/json"></label>
+          <div id="checks-client-result" aria-live="polite"></div>
+        </details>
+        <details class="card check-pair" id="checks-history-box" hidden>
+          <summary>آزمون‌های اخیر</summary><ul id="checks-history"></ul>
+        </details>
       </section>
 
       <section id="relays" class="page" data-sectioned hidden>

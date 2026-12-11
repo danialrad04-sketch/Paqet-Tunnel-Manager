@@ -769,7 +769,8 @@ WantedBy=multi-user.target
 def main():
     from game_vpn import GameVPN
     from gaming_dns import GamingDNS
-    from panel_http import Panel, PanelServer, Sessions
+    from panel_http import Panel, PanelServer, Sessions, trusted_proxy_origin
+    from service_checks import ServiceChecks
     from relay import Relay
     from updates import Updates
     from telegram_node import start_node
@@ -782,6 +783,10 @@ def main():
                         default=os.environ.get("PAQET_HTTP_BIND", "127.0.0.1"))
     parser.add_argument("--token-file", type=Path, default=Path("/etc/paqet-panel/token"))
     options = parser.parse_args()
+    try:
+        proxy_origin = trusted_proxy_origin(os.environ.get("PAQET_PROXY_ORIGIN", ""))
+    except ValueError as error:
+        parser.error(str(error))
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     token = secrets.token_urlsafe(32) if options.demo else options.token_file.read_text().strip()
     if not options.demo and len(token) < 32:
@@ -791,6 +796,8 @@ def main():
     bind = str(options.bind)
     with PanelServer((bind, options.port), Panel) as server:
         server.public_http = not options.bind.is_loopback
+        server.proxy_origin = proxy_origin
+        server.service_checks = ServiceChecks(STATE / "service-checks.json", options.demo)
         port = server.server_port
         server.manager = Manager(options.demo, port)
         server.relay = Relay(STATE, options.demo, port)

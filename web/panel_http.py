@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import yaml
 from host_stats import host_report
 from panel_common import EXISTING_NAME, Problem, number, unit
+from service_checks import HOST, PEER_PATH
 
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -26,7 +27,7 @@ STATIC_FILES = {
     "/dns-check.py": ("dns-check.py", "text/plain; charset=utf-8"),
     **{
         f"/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8")
-        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray")
+        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks")
     },
 }
 FONTS = {f"/fonts/{name}.woff2" for name in ("vazirmatn", "jetbrains-mono")}
@@ -84,9 +85,9 @@ class Sessions:
             return session
 
     @staticmethod
-    def cookie(session: str = "") -> str:
+    def cookie(session: str = "", *, secure=False) -> str:
         age = SESSION_LIFETIME if session else 0
-        return f"{COOKIE}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}"
+        return f"{COOKIE}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}" + ("; Secure" if secure else "")
 
 
 def accepted_host(host: str | None, public_http: bool) -> bool:
@@ -104,6 +105,19 @@ def accepted_host(host: str | None, public_http: bool) -> bool:
             return False
         return True
     return False
+
+
+def trusted_proxy_origin(value):
+    """Only trust HTTPS via loopback for one explicitly configured browser origin."""
+    if not value:
+        return ""
+    origin = urlsplit(value)
+    if (origin.scheme != "https" or not origin.hostname or not HOST.fullmatch(origin.hostname)
+            or origin.username is not None or origin.password is not None or origin.path
+            or origin.query or origin.fragment or origin.netloc != origin.netloc.lower()
+            or origin.port == 0 or value != "https://" + origin.netloc):
+        raise ValueError("PAQET_PROXY_ORIGIN must be an HTTPS origin without a trailing slash")
+    return value
 
 
 class PanelServer(HTTPServer):
@@ -181,13 +195,19 @@ class Panel(BaseHTTPRequestHandler):
     def handle_request(self, method):
         try:
             host = self.headers.get("Host")
-            if not accepted_host(host, self.server.public_http):
-                self.error(403, "میزبان درخواست مجاز نیست.")
+            path = urlsplit(self.path).path
+            if path == PEER_PATH:
+                return self.peer_request(method)
+            origin = getattr(self.server, "proxy_origin", "")
+            self.secure = bool(origin and self.client_address[0] == "127.0.0.1" and host == origin[8:])
+            if not self.secure and not accepted_host(host, self.server.public_http):
+                self.error(403, "میزبان درخواست مجاز نیست. برای پراکسی HTTPS مبدأ پنل را تنظیم کنید.")
                 return
-            if method == "POST" and self.headers.get("Origin") != f"http://{host}":
-                self.error(403, "مبدأ درخواست مجاز نیست.")
+            expected = origin if self.secure else f"http://{host}"
+            if method == "POST" and self.headers.get("Origin") != expected:
+                self.error(403, "مبدأ درخواست با نشانی پنل یکسان نیست.")
                 return
-            self.dispatch(method, urlsplit(self.path).path, host)
+            self.dispatch(method, path, host)
         except Problem as error:
             self.error(400, str(error))
         except (ValueError, RecursionError):
@@ -197,6 +217,26 @@ class Panel(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError):
             logging.exception("Panel operation failed")
             self.error(503, "ارتباط با سرویس سیستم ناموفق بود.")
+
+    def peer_request(self, method):
+        service = getattr(self.server, "service_checks", None)
+        if (self.client_address[0] != "127.0.0.1" or self.headers.get("Host") != "127.0.0.1"
+                or self.headers.get("Origin") is not None or service is None
+                or service.demo or not service.allows(self.headers.get("Authorization", ""))):
+            return self.error(403, "اتصال خصوصی پنل پذیرفته نشد.")
+        if method == "POST":
+            return self.answer(200, {"id": service.start(include_peer=False)})
+        query = urlsplit(self.path).query
+        run = re.fullmatch(r"run=([a-f0-9]{16})", query)
+        if query and not run:
+            return self.error(400, "شناسهٔ آزمون معتبر نیست.")
+        return self.answer(200, service.observation(run[1] if run else ""))
+
+    def service_checks(self, _host):
+        return self.answer(200, self.server.service_checks.view())
+
+    def change_service_checks(self, _host):
+        return self.answer(200, self.server.service_checks.change(self.payload()))
 
     def dispatch(self, method, path, host):
         if method == "GET":
@@ -257,12 +297,12 @@ class Panel(BaseHTTPRequestHandler):
         if session is None:
             self.error(401, "توکن ورود معتبر نیست.")
             return
-        self.answer(200, {}, cookie=sessions.cookie(session))
+        self.answer(200, {}, cookie=sessions.cookie(session, secure=self.secure))
 
     def logout(self, _host):
         sessions = self.server.sessions
         sessions.revoke(self.session())
-        self.answer(200, {}, cookie=sessions.cookie())
+        self.answer(200, {}, cookie=sessions.cookie(secure=self.secure))
 
     def view_updates(self, _host):
         self.answer(200, self.server.updates.view())
@@ -570,6 +610,8 @@ class Panel(BaseHTTPRequestHandler):
 
 API_ROUTES = {
     ("POST", "/api/logout"): Panel.logout,
+    ("GET", "/api/service-checks"): Panel.service_checks,
+    ("POST", "/api/service-checks"): Panel.change_service_checks,
     ("GET", "/api/updates"): Panel.view_updates,
     ("POST", "/api/updates"): Panel.update_panel,
     ("GET", "/api/overview"): Panel.overview,

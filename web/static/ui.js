@@ -143,19 +143,31 @@ function toast(message, error = false) {
   toastTimeout = setTimeout(() => { $("#toast").hidden = true; }, 3300);
 }
 async function api(path, body, keepLogin = true) {
-  const response = await fetch("/api/" + path, body === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch("/api/" + path, {
+      cache: "no-store",
+      credentials: "same-origin",
+      ...(body === undefined ? {} : {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+      }),
+    });
+  } catch {
+    throw new Error("مرورگر به همین پنل دسترسی ندارد. نشانی پنل و وضعیت پراکسی یا اتصال SSH را بررسی کنید.");
+  }
   if (response.status === 401 && keepLogin) showLogin();
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
-    throw new Error(data?.error || "ارتباط با پنل برقرار نشد.");
+    throw new Error(data?.error || (response.ok ? "پاسخ API پنل معتبر نیست." : "پنل پاسخ HTTP " + response.status + " برگرداند."));
   }
   return data;
 }
 function showLogin() {
   document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
   $("#workspace").hidden = true;
+  $("#checks-key").value = "";
+  $("#checks-key-box").hidden = true;
+  $("#checks-form").elements.peer_key.value = "";
   $("#login").hidden = false;
   $("#login-form").elements.token.focus();
 }

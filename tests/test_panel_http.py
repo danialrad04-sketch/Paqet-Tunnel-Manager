@@ -171,3 +171,16 @@ class PanelHTTPTest(unittest.TestCase):
             self.assertTrue(sessions.authenticated(key))
         with patch("panel_http.time.monotonic", return_value=100 + 8 * 60 * 60):
             self.assertFalse(sessions.authenticated(key))
+
+    def test_explicit_https_proxy_origin_and_secure_session_cookie(self):
+        self.server.proxy_origin = "https://panel.example.test"
+        host = {"Host": "panel.example.test", "Origin": self.server.proxy_origin}
+        response = self.request("POST", "/api/login", payload={"token": "test-token"}, headers=host)
+        self.assertEqual(response[0], 200)
+        cookie = response[1]["Set-Cookie"]
+        self.assertIn("; Secure", cookie)
+        self.assertEqual(self.request("POST", "/api/login", payload={"token": "test-token"},
+                                     headers={**host, "Origin": "https://unrelated.example.test"})[0], 403)
+        self.assertEqual(self.request("GET", "/", headers={"Host": "unrelated.example.test",
+                                                           "X-Forwarded-Host": "panel.example.test"})[0], 403)
+        self.assertEqual(self.request("GET", "/api/session", headers={**host, "Cookie": cookie.split(";")[0]})[2]["authenticated"], True)
