@@ -1,0 +1,35 @@
+[Unit]
+Description=Paqet Resume v2 (%i)
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=all
+DynamicUser=yes
+StateDirectory=pqresume-%i
+StateDirectoryMode=0700
+LoadCredential=config:/etc/paqet-continuity/%i/config.json
+ExecStart=/usr/local/bin/paqet-resume %d/config
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=10
+TimeoutStopSec=15
+LimitCORE=0
+LimitNOFILE=4096
+MemoryMax=1536M
+TasksMax=256
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import Lock, Thread, Timer
+from threading import Event, Lock, Thread, Timer
 from urllib.parse import urlsplit
 
 import dns.exception
@@ -21,6 +21,7 @@ import dns.message
 import dns.query
 import dns.rcode
 import dns.resolver
+from check_history import CheckHistory
 from panel_common import Problem, atomic, number
 
 HOST = re.compile(
@@ -29,8 +30,10 @@ HOST = re.compile(
 KEY = re.compile(r"[a-f0-9]{64}")
 PEER_PATH = "/internal/service-checks"
 MAX_REPLY = 16384
-FIELDS = ("pasarguard", "ingress", "dns", "query", "peer_port")
-DEFAULTS = dict.fromkeys(FIELDS, "") | {"query": "example.org"}
+FIELDS = ("pasarguard", "ingress", "dns", "query", "peer_port", "interval")
+DEFAULTS = dict.fromkeys(FIELDS, "") | {"query": "example.org", "interval": 0}
+CHECK_KINDS = ("pasarguard", "ingress", "dns")
+INTERVALS = (0, 60, 300, 900)
 
 
 def endpoint(value, schemes):
@@ -219,6 +222,59 @@ def check(kind, target, query):
     return failure
 
 
+def peer_tests(data):
+    if len(data) > len(CHECK_KINDS):
+        raise Problem("قالب گزارش پنل مقابل معتبر نیست.")
+    tests = []
+    kinds = set()
+    for row in data:
+        if not isinstance(row, dict):
+            raise Problem("قالب گزارش پنل مقابل معتبر نیست.")
+        kind, stage, target = row.get("kind"), row.get("stage"), row.get("target")
+        if (
+            kind not in CHECK_KINDS
+            or kind in kinds
+            or stage not in ("resolve", "tcp", "tls", "http", "dns")
+            or not isinstance(row.get("detail"), str)
+            or len(row["detail"]) > 300
+            or type(row.get("ok")) is not bool
+            or type(row.get("ms")) is not int
+            or not 0 <= row["ms"] <= 120000
+        ):
+            raise Problem("قالب گزارش پنل مقابل معتبر نیست.")
+        schemes = {
+            "pasarguard": {"https", "http"},
+            "ingress": {"tcp", "tls"},
+            "dns": {"dns"},
+        }[kind]
+        endpoint(target, schemes)
+        address, status = row.get("address"), row.get("status")
+        if (
+            address is not None
+            and (not isinstance(address, str) or len(address) > 45)
+            or status is not None
+            and type(status) not in (str, int)
+        ):
+            raise Problem("قالب گزارش پنل مقابل معتبر نیست.")
+        tests.append(
+            {
+                field: row.get(field)
+                for field in (
+                    "kind",
+                    "ok",
+                    "stage",
+                    "detail",
+                    "address",
+                    "status",
+                    "target",
+                    "ms",
+                )
+            }
+        )
+        kinds.add(kind)
+    return tests
+
+
 class ServiceChecks:
     def __init__(self, path: Path, demo=False, probe=check):
         self.path, self.demo, self.probe = path, demo, probe
@@ -248,6 +304,10 @@ class ServiceChecks:
                 self.receiver_hash = ""
         self.current = None
         self.history = []
+        self.timeline = CheckHistory(path.with_suffix(".history.json"), demo)
+        self.monitor_stop = Event()
+        self.monitor_thread = None
+        self.next_check = 0
 
     def parse(self, data, previous_key=""):
         settings = DEFAULTS | {key: data[key] for key in FIELDS if key in data}
@@ -259,6 +319,10 @@ class ServiceChecks:
             if settings[key] != "":
                 endpoint(settings[key], schemes)
         settings["query"] = query_name(settings["query"])
+        interval = number(settings["interval"], 0, 900, "فاصلهٔ پایش")
+        if interval not in INTERVALS:
+            raise Problem("فاصلهٔ پایش را از گزینه‌های موجود انتخاب کنید.")
+        settings["interval"] = interval
         if settings["peer_port"] != "":
             settings["peer_port"] = number(
                 settings["peer_port"], 1, 65535, "پورت محلی همتا"
@@ -286,8 +350,11 @@ class ServiceChecks:
         match data.get("action"):
             case "save":
                 with self.lock:
-                    settings, key = self.parse(data, self.peer_key)
+                    settings, key = self.parse(
+                        {"interval": self.settings["interval"], **data}, self.peer_key
+                    )
                     self.persist(settings, key, self.receiver_hash)
+                    self.next_check = 0
                 return self.view()
             case "rotate":
                 key = secrets.token_hex(32)
@@ -329,9 +396,53 @@ class ServiceChecks:
                 "demo": self.demo,
                 "current": self.current.copy() if self.current else None,
                 "history": self.history.copy(),
+                "monitor": self.timeline.summary(self.settings["interval"]),
             }
 
-    def start(self, include_peer=True):
+    def overview_counts(self):
+        with self.lock:
+            series = self.timeline.summary(self.settings["interval"])["series"]
+        fresh = [row for row in series if not row["stale"]]
+        return {
+            "stale": len(series) - len(fresh),
+            "failed": sum(not row["ok"] for row in fresh),
+            "unstable": sum(row["ok"] and row["flapping"] for row in fresh),
+            "fresh": len(fresh),
+        }
+
+    def start_monitor(self):
+        if not self.demo and self.monitor_thread is None:
+            self.monitor_thread = Thread(
+                target=self.monitor, name="service-check-monitor", daemon=True
+            )
+            self.monitor_thread.start()
+
+    def stop_monitor(self):
+        self.monitor_stop.set()
+        if self.monitor_thread:
+            self.monitor_thread.join()
+
+    def monitor(self):
+        while not self.monitor_stop.wait(1):
+            self.schedule(time.monotonic())
+
+    def schedule(self, now):
+        with self.lock:
+            interval = self.settings["interval"]
+            if (
+                self.demo
+                or not interval
+                or now < self.next_check
+                or not (
+                    any(self.settings[item] for item in CHECK_KINDS) or self.peer_key
+                )
+                or (self.current and self.current["pending"])
+            ):
+                return None
+            self.next_check = now + interval
+        return self.start(source="scheduled")
+
+    def start(self, include_peer=True, *, source="manual"):
         with self.lock:
             if self.current and self.current["pending"]:
                 return self.current["id"]
@@ -341,6 +452,7 @@ class ServiceChecks:
                 "id": run_id,
                 "started": time.time(),
                 "pending": True,
+                "source": source,
                 "local": None,
                 "peer": None,
             }
@@ -372,23 +484,24 @@ class ServiceChecks:
                 results = list(
                     executor.map(
                         measure,
-                        (
-                            item
-                            for item in ("pasarguard", "ingress", "dns")
-                            if settings[item]
-                        ),
+                        (item for item in CHECK_KINDS if settings[item]),
                     )
                 )
             with self.lock:
                 self.current["local"] = results
             if key and not self.demo:
+                started = time.monotonic()
                 peer = self.check_peer(settings["peer_port"], key)
                 with self.lock:
-                    self.current["peer"] = peer
+                    self.current["peer_link"] = f"127.0.0.1:{settings['peer_port']}"
+                    self.current["peer"] = peer | {
+                        "ms": round((time.monotonic() - started) * 1000)
+                    }
         finally:
             with self.lock:
                 self.current.update(pending=False, local=results)
                 self.history = [self.current.copy(), *self.history[:7]]
+                self.timeline.record(self.current)
 
     def observation(self, run_id=""):
         with self.lock:
@@ -440,7 +553,7 @@ class ServiceChecks:
                 if data["id"] == job and isinstance(data["tests"], list):
                     return {
                         "ok": True,
-                        "tests": data["tests"],
+                        "tests": peer_tests(data["tests"]),
                         "detail": "پاسخ پنل مقابل دریافت شد.",
                     }
                 time.sleep(0.35)

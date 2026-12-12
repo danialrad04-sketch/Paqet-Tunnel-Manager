@@ -1,5 +1,7 @@
 # Paqet-Tunnel-Manager
 
+[نصب و مدیریت Paqet Resume 2](core/continuity/README.fa.md) · [وضعیت ۴۰ قابلیت هسته](core/continuity/coverage.fa.md)
+
 [راهنمای پایش پاسارگارد و دسترسی ایران از پنل پکت](docs/pasarguard-access.fa.md)
 
 [راهنمای راه‌اندازی ربات فروش DNS، نمایندگی و داشبورد مالک تلگرام](docs/telegram-pilot.fa.md)

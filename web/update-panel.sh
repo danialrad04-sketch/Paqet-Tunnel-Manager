@@ -8,6 +8,7 @@ base=${2:-}
 repository=https://github.com/danialrad04-sketch/Paqet-Tunnel-Manager.git
 state=/etc/paqet-panel
 panel=/opt/paqet-panel
+resume_binary=/usr/local/bin/paqet-resume
 unit=/etc/systemd/system/paqetpanel.service
 stage=$(mktemp -d)
 phase=download_failed
@@ -99,7 +100,7 @@ if [[ -x "$panel/quic-venv/bin/python" ]]; then
 fi
 backed_up=yes
 record running install
-PAQET_INSTALL_LOCK_HELD=1 PAQET_INSTALL_ROLLBACK_MANAGED=1 \
+PAQET_INSTALL_LOCK_HELD=1 PAQET_INSTALL_ROLLBACK_MANAGED=1 PAQET_RESUME_BACKUP=1 \
     bash "$stage/checkout/install-web.sh" "${install_options[@]}"
 [[ $(cat "$state/revision") == "$target" ]]
 installed=yes

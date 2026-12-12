@@ -1,0 +1,105 @@
+diff --git a/cmd/run/client.go b/cmd/run/client.go
+index 48764e0..dd79d10 100644
+--- a/cmd/run/client.go
++++ b/cmd/run/client.go
+@@ -5,0 +6 @@ import (
++	"os"
+@@ -6,0 +8 @@ import (
++	"paqet/internal/engine"
+@@ -26,0 +29,11 @@ func startClient(cfg *conf.Conf) {
++	if file := os.Getenv("PAQET_RESUME_CONFIG"); file != "" {
++		node, err := engine.Open(file, client.ResumeStream)
++		if err != nil {
++			log.Fatal(err)
++		}
++		go func() {
++			if err := node.Run(ctx); err != nil && ctx.Err() == nil {
++				log.Fatal(err)
++			}
++		}()
++	}
+diff --git a/internal/client/resume.go b/internal/client/resume.go
+new file mode 100644
+index 0000000..56717d1
+--- /dev/null
++++ b/internal/client/resume.go
+@@ -0,0 +1,26 @@
++package client
++
++import (
++	"context"
++	"net"
++	"paqet/internal/protocol"
++)
++
++// Keep each logical path on its configured KCP connection.
++func (c *Client) ResumeStream(ctx context.Context, index int) (net.Conn, error) {
++	if index < 0 || index >= len(c.conns) {
++		return nil, errNoConnection
++	}
++	stream, err := c.conns[index].openStream(ctx)
++	if err != nil {
++		return nil, err
++	}
++	stop := context.AfterFunc(ctx, func() { stream.Close() })
++	defer stop()
++	header := protocol.Proto{Type: protocol.PRESUME}
++	if err = header.Write(stream); err != nil {
++		stream.Close()
++		return nil, err
++	}
++	return stream, nil
++}
+diff --git a/internal/protocol/protocol.go b/internal/protocol/protocol.go
+index c306f99..99e0f31 100644
+--- a/internal/protocol/protocol.go
++++ b/internal/protocol/protocol.go
+@@ -19,5 +19,6 @@ const (
+-	PPING PType = 0x01
+-	PPONG PType = 0x02
+-	PTCPF PType = 0x03
+-	PTCP  PType = 0x04
+-	PUDP  PType = 0x05
++	PRESUME PType = 0x06
++	PPING   PType = 0x01
++	PPONG   PType = 0x02
++	PTCPF   PType = 0x03
++	PTCP    PType = 0x04
++	PUDP    PType = 0x05
+@@ -104 +105 @@ func (p *Proto) Write(w io.Writer) error {
+-	case PPING, PPONG:
++	case PPING, PPONG, PRESUME:
+@@ -172 +173 @@ func (p *Proto) Read(r io.Reader) error {
+-	case PPING, PPONG:
++	case PPING, PPONG, PRESUME:
+diff --git a/internal/server/handle.go b/internal/server/handle.go
+index c5afc16..a121211 100644
+--- a/internal/server/handle.go
++++ b/internal/server/handle.go
+@@ -34,0 +35,4 @@ func (s *Server) handleStrm(ctx context.Context, strm tnet.Strm) {
++	case protocol.PRESUME:
++		if s.resume != nil {
++			s.resume.Serve(strm)
++		}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 3bbc499..d46759a 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -5,0 +6,2 @@ import (
++	"os"
++	"paqet/internal/engine"
+@@ -13,0 +16 @@ type Server struct {
++	resume   *engine.Node
+@@ -24,0 +28,12 @@ func (s *Server) Start(ctx context.Context) error {
++	if file := os.Getenv("PAQET_RESUME_CONFIG"); file != "" {
++		node, err := engine.Open(file, nil)
++		if err != nil {
++			return err
++		}
++		s.resume = node
++		go func() {
++			if err := node.Run(ctx); err != nil && ctx.Err() == nil {
++				s.failure <- err
++			}
++		}()
++	}

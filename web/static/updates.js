@@ -17,7 +17,7 @@ let displayedChanges = "";
 const pullPhases = {
   queued:"نصب در صف اجراست.",
   download:"نسخهٔ تأییدشده از GitHub دریافت و بررسی می‌شود.",
-  install:"نصب نسخه و بررسی پاسخ پنل در حال انجام است.",
+  install:"موتور Resume و پنل در حال نصب و بررسی هستند.",
   rollback:"بازیابی فایل‌های نسخهٔ قبلی در حال انجام است.",
   complete:"نسخهٔ جدید نصب شد.",
   download_failed:"دانلود نسخه ناموفق بود. دسترسی سرور به GitHub را بررسی کنید.",
@@ -102,7 +102,9 @@ function renderUpdates(model) {
     demo ? "بررسی به‌روزرسانی" : "بررسی و نصب به‌روزرسانی";
   if (updateCheck.textContent.trim() !== buttonLabel) labelButton(updateCheck, buttonLabel, busy ? "refresh" : "download");
   $("#update-restart-note").textContent = demo ? "در نسخهٔ نمایشی می‌توانید تغییرات GitHub را بررسی کنید." :
-    "در صورت وجود نسخهٔ تازه، نصب فوراً شروع می‌شود و پنل دوباره راه‌اندازی می‌شود.";
+    "پنل و موتور Resume روی همین سرور به‌روز می‌شوند. فایل‌های خراب موتور هم با همین دکمه تعمیر می‌شوند. پنل هنگام نصب دوباره راه‌اندازی می‌شود.";
+  $("#resume-release-state").textContent = demo ? "پیش‌نمایش" : model.resume_ready ?
+    "نصب و صحت فایل‌ها تأیید شد" : "نیاز به نصب یا تعمیر خودکار";
   shortVersion($("#update-installed"), installed, "ثبت نشده");
   shortVersion($("#update-latest"), check.latest || (installation.status === "done" ? installed : null), "—");
   $("#update-checked").textContent = check.checked ? new Date(check.checked * 1000).toLocaleString("fa-IR") : "—";
@@ -125,10 +127,10 @@ function renderUpdates(model) {
       "وضعیت به‌روزرسانی را دوباره بررسی کنید.";
   } else if (installedNow) {
     status = "ok";
-    text = "نسخهٔ جدید نصب شد.";
+    text = model.resume_ready ? "پنل و موتور Resume آماده‌اند." : "برای تعمیر موتور دوباره بررسی و نصب را بزنید.";
   } else if (check.status === "current") {
     status = "ok";
-    text = "پنل به‌روز است.";
+    text = model.resume_ready ? "پنل و موتور به‌روز هستند." : "برای تعمیر موتور بررسی و نصب را بزنید.";
   } else if (check.status === "available" && demo) {
     text = "نسخهٔ جدید در GitHub موجود است. نصب در حالت نمایشی غیرفعال است.";
   }

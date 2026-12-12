@@ -29,17 +29,31 @@ async def copy(source, dest, count):
 
 
 async def bridge(left, right, count):
+    loop = asyncio.get_running_loop()
+    activity = loop.time()
+
+    def progress(size):
+        nonlocal activity
+        activity = loop.time()
+        count(size)
+
     tasks = [
-        asyncio.create_task(copy(left[0], right[1], count)),
-        asyncio.create_task(copy(right[0], left[1], count)),
+        asyncio.create_task(copy(left[0], right[1], progress)),
+        asyncio.create_task(copy(right[0], left[1], progress)),
     ]
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
-        # TLS has no write-half close. Allow the other direction to drain.
-        if pending:
-            await asyncio.wait_for(asyncio.gather(*pending), 30)
+        # Keep a half-closed download alive while bytes are still flowing.
+        activity = loop.time()
+        while pending:
+            remaining = 30 - (loop.time() - activity)
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            done, pending = await asyncio.wait(pending, timeout=remaining)
+            for task in done:
+                task.result()
     finally:
         for task in tasks:
             task.cancel()

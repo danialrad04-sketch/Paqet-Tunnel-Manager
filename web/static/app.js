@@ -1,3 +1,6 @@
+import {loadResume} from "./continuity.js";
+import { configureComparison } from "./comparison.js";
+import { configureWorkspace, matchingTunnels, paintAccess } from "./workspace.js";
 import { $, api, cell, confirmAction, digits, downloadJson, icon, iconElement, jsonFile, labelButton, listButton, listEntry, reportList, selectPanelView, setMenu, showError, showLogin, toast } from "./ui.js";
 import { configureRelays, loadRelays, openRelay, quicAvailable, routeNames, updateTransportAvailability } from "./relays.js";
 import { configureGamingDNS, findGame, loadGameLibrary, loadGamingDNS } from "./gaming-dns.js";
@@ -9,10 +12,37 @@ import { clearXrayProfiles, loadXrayService } from "./xray.js";
 const states = {active:"فعال", inactive:"متوقف", failed:"ناموفق", activating:"در حال شروع",
   deactivating:"در حال توقف", reloading:"در حال بارگذاری", unregistered:"بدون سرویس"};
 const roles = {server:"سرور", client:"کلاینت"};
-const pages = {"game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "service-checks":"دسترسی کاربران", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
+const pages = {resume:"تداوم اتصال","game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "service-checks":"دسترسی کاربران", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
 let tunnels = [];
 let selected;
 let loading = false;
+let sessionVersion = 0;
+let retryCount = 0;
+let refreshTimer;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (!document.hidden && !$("#workspace").hidden) {
+    refreshTimer = setTimeout(refresh, Math.min(60000, 10000 * 2 ** retryCount));
+  }
+}
+document.addEventListener("paqet-session-ended", () => {
+  sessionVersion++;
+  stopQueue = true;
+  clearTimeout(refreshTimer);
+  loading = false;
+  retryCount = 0;
+  picked.clear();
+  tunnels = [];
+  latestOverview = null;
+  previousSample = undefined;
+  for (const series of Object.values(history)) series.length = 0;
+  $("#sync-warning").hidden = true;
+  $("#bulk-result").hidden = true;
+  $("#jump-results").replaceChildren();
+  $("#jump-query").value = "";
+  render();
+  paintAccess(null);
+});
 function showWorkspace(demo) {
   $("#login").hidden = true;
   $("#workspace").hidden = false;
@@ -24,6 +54,11 @@ function showWorkspace(demo) {
 const picked = new Set();
 let visibleServices = [];
 let bulkRunning = false;
+let stopQueue = false;
+$("#halt-bulk").onclick = () => {
+  stopQueue = true;
+  $("#halt-bulk").disabled = true;
+};
 
 function renderSelection() {
   const header = $("#pick-visible");
@@ -32,7 +67,8 @@ function renderSelection() {
   header.indeterminate = count > 0 && count < visibleServices.length;
   header.disabled = !visibleServices.length || bulkRunning;
   $("#bulk-actions").hidden = !picked.size;
-  $("#bulk-count").textContent = digits.format(picked.size) + " تونل انتخاب شده";
+  $("#bulk-count").textContent = digits.format(picked.size) + " تونل انتخاب شده" +
+    (picked.size > count ? " · " + digits.format(picked.size - count) + " خارج از فیلتر" : "");
 }
 $("#pick-visible").onchange = (event) => {
   for (const name of visibleServices) {
@@ -51,8 +87,14 @@ $("#bulk-actions").onsubmit = async (event) => {
   const form = event.currentTarget;
   const action = form.elements.action.value;
   const names = [...picked];
-  if (action !== "start" && !(await confirmAction("عملیات «" + form.elements.action.selectedOptions[0].text + "» روی " + digits.format(names.length) + " تونل اجرا شود؟", {ok:"اجرا", danger:action === "stop"}))) return;
+  const shown = new Set(visibleServices);
+  const hidden = names.filter(name => !shown.has(name)).length;
+  const warning = hidden ? digits.format(hidden) + " مورد خارج از فیلتر است. " : "";
+  if ((action !== "start" || hidden) && !(await confirmAction(warning + "عملیات «" + form.elements.action.selectedOptions[0].text + "» روی " + digits.format(names.length) + " تونل اجرا شود؟", {ok:"اجرا", danger:action === "stop"}))) return;
   bulkRunning = true;
+  stopQueue = false;
+  $("#halt-bulk").hidden = false;
+  $("#halt-bulk").disabled = false;
   for (const control of form.elements) control.disabled = true;
   render();
   const result = $("#bulk-result");
@@ -61,6 +103,7 @@ $("#bulk-actions").onsubmit = async (event) => {
   const failures = [];
   try {
     for (const [index, name] of names.entries()) {
+      if (stopQueue || $("#workspace").hidden) break;
       result.textContent = "در حال اجرا · " + digits.format(index + 1) + " / " + digits.format(names.length);
       try {
         await api("tunnels/" + name + "/action", {action});
@@ -71,9 +114,11 @@ $("#bulk-actions").onsubmit = async (event) => {
         if ($("#workspace").hidden) break;
       }
     }
-    result.textContent = [digits.format(succeeded) + " موفق", ...failures].join("\n");
+    const skipped = names.length - succeeded - failures.length;
+    result.textContent = [digits.format(succeeded) + " موفق", ...(skipped ? [digits.format(skipped) + " اجرا نشد"] : []), ...failures].join("\n");
     await refresh();
   } finally {
+    $("#halt-bulk").hidden = true;
     bulkRunning = false;
     for (const control of form.elements) control.disabled = false;
     render();
@@ -84,9 +129,7 @@ function render() {
   const query = $("#query").value.trim().toLowerCase();
   const status = $("#status").value;
   const role = $("#role").value;
-  const visible = tunnels.filter((tunnel) =>
-    (!query || (tunnel.name + " " + tunnel.endpoint).toLowerCase().includes(query)) &&
-    (!status || tunnel.state === status) && (!role || tunnel.role === role));
+  const visible = matchingTunnels(tunnels, query, status, role, $("#order-by").value);
   const registered = new Set(tunnels.filter((item) => item.state !== "unregistered").map((item) => item.name));
   for (const name of picked) if (!registered.has(name)) picked.delete(name);
   visibleServices = visible.filter((item) => registered.has(item.name)).map((item) => item.name);
@@ -132,6 +175,10 @@ function render() {
     const endpoint = tunnel.endpoint && tunnel.endpoint.startsWith(":") ? "0.0.0.0" + tunnel.endpoint : tunnel.endpoint;
     cell(row, endpoint || "—", "code").dir = "ltr";
     const badge = cell(row, states[tunnel.state] || "نامشخص");
+    const symbol = document.createElement("span");
+    symbol.setAttribute("aria-hidden", "true");
+    symbol.textContent = ({active:"✓", failed:"!", inactive:"Ⅱ", unregistered:"–"})[tunnel.state] || "…";
+    badge.prepend(symbol);
     badge.className = "badge " + (Object.hasOwn(states, tunnel.state) ? tunnel.state : "neutral");
     cell(row, tunnel.mode || "—", "code").dir = "ltr";
     const button = cell(row, "مدیریت", "button");
@@ -302,11 +349,17 @@ function renderPath(overview, activeCount) {
   $(".path-viz").classList.toggle("idle", activeCount === 0);
 }
 async function refresh() {
-  if (loading) return;
+  if (loading || $("#workspace").hidden) return;
+  const version = sessionVersion;
+  clearTimeout(refreshTimer);
   loading = true;
   $("#refresh").disabled = true;
   try {
     const overview = await api("overview");
+    if (version !== sessionVersion) return;
+    paintAccess(overview.checks);
+    $("#sync-warning").hidden = true;
+    retryCount = 0;
     latestOverview = overview;
     updateTransportAvailability(overview.quic);
     tunnels = overview.tunnels;
@@ -334,12 +387,20 @@ async function refresh() {
     render();
     if ($("#details").open) renderDetails();
   } catch (error) {
+    if (version !== sessionVersion) return;
+    retryCount = Math.min(3, retryCount + 1);
+    $("#sync-warning").hidden = false;
+    $("#sync-warning").textContent = "همگام‌سازی ناموفق بود. آخرین داده‌ها ممکن است قدیمی باشند. تلاش بعدی تا " +
+      digits.format(Math.min(60, 10 * 2 ** retryCount)) + " ثانیهٔ دیگر.";
     showError("#inventory-error", error.message);
     $("#sync-state").classList.add("stale");
     if ($("#host").hidden === false) toast(error.message, true);
   } finally {
-    $("#refresh").disabled = false;
-    loading = false;
+    if (version === sessionVersion) {
+      $("#refresh").disabled = false;
+      loading = false;
+      scheduleRefresh();
+    }
   }
 }
 function pageFromLocation() {
@@ -366,6 +427,7 @@ function selectPage(page, {history = true, focus = false} = {}) {
   $("#quick-panel-update").hidden = page === "updates";
   if (page === "gaming-dns") loadGamingDNS();
   if (page === "game-vpn") { loadGameVPN(); loadGameLibrary(); }
+  if (page === "resume") loadResume();
   if (page === "relays") loadRelays();
   if (page === "service-checks") loadServiceChecks();
   if (page === "xray") loadXrayService();
@@ -399,6 +461,7 @@ document.addEventListener("click", event => {
     else loadHosts();
   }
   if (root.id === "relays" && name === "routes") loadRelays();
+  if (root.closest("#details") && name === "checks") loadCapture();
 });
 
 document.addEventListener("invalid", event => {
@@ -1132,8 +1195,8 @@ $("#login-form").onsubmit = async (event) => {
   try {
     await api("login", {token:form.elements.token.value}, false);
     form.reset();
-    showWorkspace(false);
-    await refresh();
+    // Rebuild every page from the newly authenticated session.
+    window.location.reload();
   } catch (error) {
     showError("#login-error", error.message);
   } finally {
@@ -1152,9 +1215,11 @@ async function init() {
     showError("#login-error", error.message);
   }
 }
-setInterval(() => {
+function reconnect() {
   if (!document.hidden && !$("#workspace").hidden) refresh();
-}, 10000);
+}
+window.addEventListener("online", reconnect);
+document.addEventListener("visibilitychange", reconnect);
 
 $("#peer-file").onchange = async (event) => {
   const field = event.target;
@@ -1431,14 +1496,114 @@ rotationForm.onsubmit = async event => {
 };
 
 let supportReport;
-$("#share-diagnostic").onclick = async () => {
+let captureTimer;
+let captureCall = 0;
+async function loadCapture(action) {
+  const name = selected;
+  if (!name) return;
+  const call = ++captureCall;
+  const start = $("#start-capture"), stop = $("#stop-capture"), status = $("#capture-status");
+  clearTimeout(captureTimer);
+  const mark = $("#mark-capture");
+  start.disabled = stop.disabled = mark.disabled = true;
   try {
-    supportReport = await api("tunnels/" + selected + "/diagnostic");
-    $("#support-text").textContent = JSON.stringify(supportReport, null, 2);
-    $("#support-dialog").showModal();
-  } catch (error) { showError("#detail-error", error.message); }
+    const {capture} = await api("tunnels/" + name + "/capture", action ? {action} : undefined);
+    if (selected !== name || call !== captureCall) return;
+    start.disabled = Boolean(capture?.active);
+    stop.disabled = !capture?.active;
+    const markers = capture?.markers || [];
+    mark.disabled = !capture?.active || markers.length >= 30;
+    $("#capture-markers").hidden = !markers.length;
+    $("#capture-markers").textContent = markers.length ? digits.format(markers.length) +
+      " قطعی علامت‌گذاری شد · آخرین علامت " + captureTime(markers.at(-1)) +
+      (capture.active ? " · برای ثبت اتفاقات بعدی، ۱۵ ثانیه صبر کنید." : "") : "";
+    status.textContent = capture
+      ? (capture.active ? "ثبت در حال اجراست" : "ثبت پایان یافت") + " · " +
+        digits.format(capture.samples.length) + " نمونه · شروع " +
+        new Date(capture.started * 1000).toLocaleTimeString("fa-IR")
+      : "برای شروع، دکمهٔ «شروع ثبت» را بزنید.";
+    if (capture?.active && $("#details").open && !$("#detail-checks").hidden)
+      captureTimer = setTimeout(() => loadCapture(), 2000);
+  } catch (error) {
+    if (selected !== name || call !== captureCall) return;
+    status.textContent = error.message;
+    if ($("#details").open && !$("#detail-checks").hidden)
+      captureTimer = setTimeout(() => loadCapture(), 5000);
+  }
+}
+$("#mark-capture").onclick = () => loadCapture("mark");
+$("#start-capture").onclick = () => loadCapture("start");
+$("#stop-capture").onclick = () => loadCapture("stop");
+$("#details").addEventListener("close", () => { clearTimeout(captureTimer); ++captureCall; });
+const captureTime = utc => new Date(utc * 1000).toLocaleTimeString("fa-IR");
+const evidenceLabels = {
+  mtu:"اندازهٔ بسته", timeout:"پایان مهلت", reset:"قطع جریان", refused:"رد اتصال یا نبود مسیر",
+  socket_failure:"خطای سوکت", restart:"خطای سرویس یا راه‌اندازی مجدد", resource:"کمبود منابع",
 };
-$("#download-support").onclick = () => { if (supportReport) downloadJson("paqet-diagnostic.json", supportReport); };
+function renderCaptureSummary(report) {
+  const box = $("#support-summary");
+  const analysis = report.analysis;
+  box.replaceChildren();
+  box.hidden = !analysis;
+  if (!analysis) return;
+  const line = (tag, text) => {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    box.append(element);
+  };
+  const observations = analysis.observations;
+  function describeChanges(rows) {
+    const sum = key => rows.reduce((total, row) => total + (row[key] || 0), 0);
+    const changes = [
+      ["راه‌اندازی مجدد", sum("restarts")],
+      ["تغییر پردازه", sum("process_changed")],
+      ["تغییر وضعیت", rows.filter(row => row.state).length],
+      ["بستهٔ رهاشده", sum("rx_dropped") + sum("tx_dropped")],
+      ["خطای رابط", sum("rx_errors") + sum("tx_errors")],
+    ];
+    return changes.filter(([, count]) => count).map(([label, count]) => digits.format(count) + " " + label);
+  }
+  line("h3", "خلاصهٔ ثبت قطعی");
+  const issues = describeChanges(observations);
+  line("p", issues.join(" · ") || "در نمونه‌های موجود تغییر سرویس یا افزایش خطای رابط مشاهده نشد.");
+  if (!analysis.interface_intervals) line("p", "برای مقایسهٔ شمارنده‌های شبکه دادهٔ کافی وجود ندارد.");
+  if (analysis.gaps || analysis.counter_resets || analysis.failed_samples) {
+    line("p", "وقفهٔ نمونه‌برداری " + digits.format(analysis.gaps) + " · بازنشانی شمارنده‌ها " +
+      digits.format(analysis.counter_resets) + " · خطای ثبت " + digits.format(analysis.failed_samples));
+  }
+  if (report.journal_events == null) line("p", "گزارش systemd در دسترس نبود.");
+  if (analysis.windows.length) line("h4", "۱۵ ثانیه قبل و بعد از هر علامت");
+  for (const window of analysis.windows) {
+    const details = describeChanges(window.observations.map(index => observations[index]));
+    for (const [category, count] of Object.entries(window.events)) {
+      details.push((evidenceLabels[category] || category) + " × " + digits.format(count));
+    }
+    line("p", captureTime(window.utc) + " · " + digits.format(window.samples) + " نمونه · " +
+      (details.join("، ") || "شاهد هم‌زمانی ثبت نشد"));
+  }
+  line("small", "شمارنده‌های شبکه مربوط به کل رابط سرورند. هم‌زمانی رویدادها به‌تنهایی علت قطعی را مشخص نمی‌کند.");
+}
+
+async function openSupportReport(event) {
+  const name = selected;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const report = await api("tunnels/" + name + "/diagnostic");
+    if (name !== selected) return;
+    if (!$("#details").open) return;
+    supportReport = report;
+    renderCaptureSummary(report);
+    $("#support-text").textContent = JSON.stringify(report, null, 2);
+    $("#support-dialog").showModal();
+  } catch (error) {
+    if (name === selected) showError("#detail-error", error.message);
+  } finally { button.disabled = false; }
+}
+$("#share-diagnostic").onclick = $("#capture-report").onclick = openSupportReport;
+$("#download-support").onclick = () => {
+  if (supportReport) downloadJson("paqet-diagnostic-" + (supportReport.role || "host") + ".json", supportReport);
+};
 
 function renderForwardPreview(selector, rows, server) {
   const output = $(selector);
@@ -1594,6 +1759,8 @@ recoveryDialog.addEventListener("cancel", event => {
   if ($("#recovery-submit").disabled) event.preventDefault();
 });
 
+configureComparison({$, downloadJson});
+configureWorkspace({pages, rows:() => tunnels, navigate:selectPage, open:openDetails, render});
 configureGameVPN({ findGame, refresh: loadGameLibrary });
 configureGamingDNS({
   get page() { return currentPage; },

@@ -1,0 +1,95 @@
+diff --git a/cmd/run/server.go b/cmd/run/server.go
+index c1df5e5..16793da 100644
+--- a/cmd/run/server.go
++++ b/cmd/run/server.go
+@@ -25 +25,7 @@ func startServer(cfg *conf.Conf) {
+-	<-ctx.Done()
++	select {
++	case <-ctx.Done():
++	case failure := <-server.Failure():
++		if ctx.Err() == nil {
++			log.Fatalf("server encountered an error: %v", failure)
++		}
++	}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 02a108b..3bbc499 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -15,0 +16 @@ type Server struct {
++	failure  chan error
+@@ -19 +20 @@ func New(cfg *conf.Conf) (*Server, error) {
+-	s := &Server{cfg: cfg}
++	s := &Server{cfg: cfg, failure: make(chan error, 1)}
+@@ -31 +32,5 @@ func (s *Server) Start(ctx context.Context) error {
+-	go s.listen(ctx, listener)
++	go func() {
++		if err := s.listen(ctx, listener); err != nil {
++			s.failure <- err
++		}
++	}()
+@@ -37 +42,6 @@ func (s *Server) Start(ctx context.Context) error {
+-func (s *Server) listen(ctx context.Context, listener tnet.Listener) {
++// Failure reports a terminated receive loop so the service supervisor can restart.
++func (s *Server) Failure() <-chan error {
++	return s.failure
++}
++
++func (s *Server) listen(ctx context.Context, listener tnet.Listener) error {
+@@ -41,5 +51,2 @@ func (s *Server) listen(ctx context.Context, listener tnet.Listener) {
+-			select {
+-			case <-ctx.Done():
+-				return
+-			default:
+-				continue
++			if ctx.Err() != nil {
++				return nil
+@@ -46,0 +54,3 @@ func (s *Server) listen(ctx context.Context, listener tnet.Listener) {
++			// kcp-go's receive error is sticky. Retrying Accept on the same
++			// listener only spins while the process still appears to be alive.
++			return fmt.Errorf("KCP listener failed: %w", err)
+diff --git a/internal/server/server_test.go b/internal/server/server_test.go
+new file mode 100644
+index 0000000..e4dcd9f
+--- /dev/null
++++ b/internal/server/server_test.go
+@@ -0,0 +1,40 @@
++package server
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"paqet/internal/tnet"
++)
++
++type failedListener struct {
++	tnet.Listener
++	failure  error
++	attempts int
++}
++
++func (l *failedListener) Accept() (tnet.Conn, error) {
++	l.attempts++
++	if l.attempts > 1 {
++		panic("a terminated listener must not be retried")
++	}
++	return nil, l.failure
++}
++
++func TestReceiveFailureStopsAcceptLoop(t *testing.T) {
++	failure := errors.New("capture stopped")
++	l := &failedListener{failure: failure}
++	if err := (&Server{}).listen(context.Background(), l); !errors.Is(err, failure) {
++		t.Fatalf("listen got %v, want %v", err, failure)
++	}
++}
++
++func TestCancelledListenerDoesNotRequestRestart(t *testing.T) {
++	ctx, stop := context.WithCancel(context.Background())
++	stop()
++	l := &failedListener{failure: errors.New("listener closed")}
++	if err := (&Server{}).listen(ctx, l); err != nil {
++		t.Fatalf("listen returned failure after shutdown: %v", err)
++	}
++}

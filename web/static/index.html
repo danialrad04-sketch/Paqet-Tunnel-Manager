@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#09090b">
 <title>Paqet · میز کار</title>
 <link rel="preload" href="/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=dns-split-routing">
+<link rel="stylesheet" href="/styles.css?v=workspace-3">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -31,6 +31,7 @@
 
 <!-- ───────────── Workspace ───────────── -->
 <div id="workspace" class="workspace" hidden>
+  <button type="button" class="btn primary skip-content" id="skip-content">پرش به محتوای اصلی</button>
   <aside id="sidebar" class="sidebar">
     <div class="sidebar-head">
       <div class="brand"><span class="brand-mark" data-icon="tunnel"></span><span class="brand-text"><strong>Paqet</strong><small>مدیریت تونل</small></span></div>
@@ -40,6 +41,7 @@
     <nav aria-label="بخش‌های پنل">
       <button data-page="overview" class="selected" aria-current="page"><span data-icon="grid"></span>نمای کلی</button>
       <button data-page="tunnels"><span data-icon="route"></span>تونل‌ها<span id="nav-count" class="nav-count" hidden></span></button>
+      <button data-page="resume"><span data-icon="activity"></span>تداوم اتصال</button>
       <button data-page="xray"><span data-icon="layers"></span>Xray VLESS</button>
       <button data-page="game-vpn"><span data-icon="shield"></span>VPN بازی</button>
       <button data-page="gaming-dns"><span data-icon="globe"></span>DNS گیمینگ</button>
@@ -53,6 +55,7 @@
       <button data-page="updates"><span data-icon="download"></span>به‌روزرسانی پنل</button>
     </nav>
     <div class="sidebar-bottom">
+      <button class="btn outline block" id="display-options" type="button" aria-haspopup="dialog"><span data-icon="sliders"></span>نمایش و دسترس‌پذیری</button>
       <div class="host-tile">
         <span class="tile-icon"><span class="live-dot"></span><span data-icon="server"></span></span>
         <span class="host-tile-text"><b id="sidebar-host" dir="ltr">—</b><small id="sidebar-host-label">میزبان محلی</small></span>
@@ -72,12 +75,14 @@
         <span id="demo" class="badge outline" hidden>داده‌های نمایشی</span>
         <span id="sync-state" class="sync" title="آخرین همگام‌سازی"><span class="live-dot"></span><span id="sync-time">—</span></span>
         <button id="quick-panel-update" class="btn update-trigger sm" type="button" aria-label="بررسی و نصب به‌روزرسانی پنل" title="بررسی و نصب به‌روزرسانی پنل"><span data-icon="download"></span><span>آپدیت پنل</span></button>
+        <button type="button" class="btn outline icon" id="jump" title="جست‌وجوی سریع Ctrl + K" aria-label="جست‌وجوی سریع" aria-keyshortcuts="Control+k Meta+k"><span data-icon="search"></span></button>
         <button id="theme" class="btn outline icon" type="button" aria-label="تغییر پوسته" title="تغییر پوسته"><span data-icon="sun" class="theme-sun"></span><span data-icon="moon" class="theme-moon"></span></button>
         <button id="refresh" class="btn outline icon" type="button" aria-label="تازه‌سازی آمار" title="تازه‌سازی آمار"><span data-icon="refresh"></span></button>
       </div>
     </header>
 
     <div class="content">
+      <div id="sync-warning" class="alert destructive" hidden role="status"></div>
       <section class="page" id="overview">
         <!-- Hero: the tunnel path itself -->
         <section id="hero" class="hero card" aria-labelledby="overview-title">
@@ -108,12 +113,17 @@
         </section>
 
         <div id="metrics" class="metrics">
-          <article class="card metric"><div class="metric-head"><span>همهٔ تونل‌ها</span><span class="metric-icon" data-icon="route"></span></div><strong id="total">—</strong><small class="muted">سرویس ثبت‌شده روی میزبان</small></article>
-          <article class="card metric ok"><div class="metric-head"><span>فعال</span><span class="metric-icon" data-icon="activity"></span></div><strong id="active">—</strong><small class="muted">سرویس در حال اجرا</small></article>
-          <article class="card metric warn"><div class="metric-head"><span>متوقف</span><span class="metric-icon" data-icon="pause"></span></div><strong id="inactive">—</strong><small class="muted">آمادهٔ شروع</small></article>
-          <article class="card metric bad"><div class="metric-head"><span>ناموفق</span><span class="metric-icon" data-icon="alert"></span></div><strong id="failed">—</strong><small class="muted">نیاز به بررسی گزارش</small></article>
+          <button type="button" class="card metric"><div class="metric-head"><span>همهٔ تونل‌ها</span><span class="metric-icon" data-icon="route"></span></div><strong id="total">—</strong><small class="muted">سرویس ثبت‌شده روی میزبان</small></button>
+          <button type="button" class="card metric ok"><div class="metric-head"><span>فعال</span><span class="metric-icon" data-icon="activity"></span></div><strong id="active">—</strong><small class="muted">سرویس در حال اجرا</small></button>
+          <button type="button" class="card metric warn"><div class="metric-head"><span>متوقف</span><span class="metric-icon" data-icon="pause"></span></div><strong id="inactive">—</strong><small class="muted">آمادهٔ شروع</small></button>
+          <button type="button" class="card metric bad"><div class="metric-head"><span>ناموفق</span><span class="metric-icon" data-icon="alert"></span></div><strong id="failed">—</strong><small class="muted">نیاز به بررسی گزارش</small></button>
         </div>
 
+        <section class="card triage" aria-labelledby="triage-title">
+          <div class="card-head"><div><h2 id="triage-title">وضعیت دسترسی</h2><p id="triage-note" class="muted"></p></div>
+          <button type="button" class="btn outline sm" data-page-link="service-checks">گزارش مسیرها</button></div>
+          <div id="triage-list"></div>
+        </section>
         <section id="telemetry" class="card telemetry">
           <div class="card-head">
             <div><h2>پایش زندهٔ میزبان</h2><p class="muted" id="telemetry-note">نمونه‌برداری هر ۱۰ ثانیه از سیستم‌عامل</p></div>
@@ -163,6 +173,12 @@
           <select id="status" class="select" aria-label="فیلتر وضعیت"><option value="">همهٔ وضعیت‌ها</option><option value="active">فعال</option><option value="inactive">متوقف</option><option value="failed">ناموفق</option><option value="unregistered">بدون سرویس</option></select>
           <select id="role" class="select" aria-label="فیلتر نقش"><option value="">همهٔ نقش‌ها</option><option value="server">سرور</option><option value="client">کلاینت</option></select>
         </div>
+        <div class="view-tools">
+          <select class="select sm" id="order-by" aria-label="مرتب‌سازی"><option value="">ترتیب پیش‌فرض</option><option value="state">اول خطاها</option><option value="name">نام تونل</option><option value="role">نقش</option></select>
+          <button type="button" class="btn outline sm" id="save-view">ذخیرهٔ فیلتر</button>
+          <button type="button" class="btn outline sm" id="restore-view" disabled>فیلتر ذخیره‌شده</button>
+          <button type="button" class="btn ghost sm" id="clear-view">پاک کردن فیلترها</button>
+        </div>
         <form id="bulk-actions" class="bulk-actions" hidden>
           <strong id="bulk-count"></strong>
           <span class="bulk-spacer"></span>
@@ -170,6 +186,7 @@
           <button class="btn primary sm" type="submit">اجرا روی انتخاب‌شده‌ها</button>
           <button class="btn ghost sm" id="bulk-clear" type="button">لغو انتخاب</button>
         </form>
+        <button type="button" class="btn outline sm" id="halt-bulk" hidden>توقف بعد از مورد جاری</button>
         <p id="bulk-result" class="bulk-result" role="status" hidden></p>
         <p id="inventory-error" class="error banner" role="alert" hidden></p>
         <div class="table-scroll">
@@ -707,6 +724,25 @@
             <button type="button" class="btn outline" id="checks-export" disabled><span data-icon="download"></span>گزارش JSON</button>
           </div>
         </div>
+        <details class="card check-pair" id="compare-panel">
+          <summary>مقایسهٔ قطعی ایران و خارج</summary>
+          <p class="muted">دو فایل JSON پایان ثبت را از بخش آزمون‌های تونل انتخاب کنید. فایل‌ها فقط در این مرورگر خوانده می‌شوند.</p>
+          <div class="compare-grid">
+            <label>گزارش ایران<input type="file" id="compare-ir" accept=".json,application/json"></label>
+            <label>گزارش خارج<input type="file" id="compare-foreign" accept=".json,application/json"></label>
+          </div>
+          <p id="compare-error" class="error" role="alert"></p>
+          <div id="compare-result" hidden>
+            <strong id="compare-coverage"></strong>
+            <label>زمان قطعی<select id="compare-marker" class="select"></select></label>
+            <label>مرور زمان مشترک<input id="compare-time" type="range" dir="ltr" step="1"></label>
+            <output id="compare-window" for="compare-time" dir="ltr"></output>
+            <div class="compare-grid" id="compare-cards"></div>
+            <p class="muted">تا ۱۵ ثانیه قبل و بعد از زمان انتخابی، براساس ساعت دو سرور. شمارنده‌ها مربوط به کل رابط شبکه‌اند.</p>
+            <button type="button" class="btn primary sm" id="compare-save">دریافت خلاصهٔ بدون آدرس</button>
+          </div>
+          <button type="button" class="btn ghost sm" id="compare-clear">پاک کردن فایل‌ها</button>
+        </details>
         <p id="checks-error" class="error" role="alert" hidden></p>
         <div class="check-results" id="checks-results" aria-live="polite"></div>
         <div class="card">
@@ -718,9 +754,26 @@
             <label>دامنهٔ آزمون DNS <input dir="ltr" name="query" value="example.org" spellcheck="false" required></label>
             <label>پورت محلی پنل مقابل <input type="number" dir="ltr" name="peer_port" placeholder="18765" min="1" max="65535"><small>پورت TCP روی همین سرور که از کانال خصوصی به پنل همتا می‌رسد.</small></label>
             <label>کلید گزارش پنل مقابل <input type="password" dir="ltr" name="peer_key" maxlength="64" autocomplete="off" spellcheck="false"><small id="checks-pair-status">کلید را در پنل مقابل صادر کنید.</small></label>
-            <div class="inventory-actions"><button type="submit" class="btn outline">ذخیرهٔ مقصدها</button></div>
+            <label>فاصلهٔ پایش خودکار <select name="interval">
+              <option value="0">خاموش</option><option value="60">۱ دقیقه</option>
+              <option value="300">۵ دقیقه</option><option value="900">۱۵ دقیقه</option>
+            </select><small>پایش روی سرور اجرا می‌شود و با بستن مرورگر ادامه دارد.</small></label>
+            <div class="inventory-actions"><button type="submit" class="btn outline">ذخیرهٔ مقصدها و پایش</button></div>
           </form>
         </div>
+        <section class="card check-pair" aria-labelledby="checks-monitor-title">
+          <div class="page-head">
+            <div><h3 id="checks-monitor-title">پایش دوره‌ای</h3><p class="muted" id="checks-monitor-status"></p></div>
+            <button type="button" class="btn outline sm" id="export-health" disabled>گزارش بدون آدرس</button>
+          </div>
+          <p id="checks-monitor-error" class="error" role="status" hidden></p>
+          <div id="checks-monitor-series" class="check-monitor-series"></div>
+          <details id="checks-events-box">
+            <summary>رویدادهای قطع و بازیابی</summary>
+            <p class="muted">زمان‌ها براساس آخرین مشاهدهٔ پنل‌اند.</p>
+            <ul id="checks-events" class="check-monitor-events"></ul>
+          </details>
+        </section>
         <details class="card check-pair">
           <summary>اتصال خصوصی پنل مقابل</summary>
           <p class="muted">اگر این سرور پنل ایران است، کلید گزارش را در اینجا صادر کنید و روی خارج ثبت کنید. آزمون همتا فقط از مقصدهایی استفاده می‌کند که همین‌جا تنظیم کرده‌اید.</p>
@@ -746,6 +799,30 @@
         </details>
       </section>
 
+      <section id="resume" class="page" hidden>
+        <div class="page-head"><div><h1>تداوم اتصال</h1><p class="muted">نشست‌های قابل بازیابی روی مسیرهای پکت</p></div>
+          <div class="inventory-actions"><button class="btn outline" id="resume-refresh"><span data-icon="refresh"></span>تازه‌سازی</button>
+          <button class="btn primary" id="resume-add"><span data-icon="plus"></span>تونل جدید</button></div>
+        </div>
+        <p id="resume-error" class="error banner" role="alert" hidden></p>
+        <div class="card rs-top">
+          <div><small dir="ltr">PAQET RESUME　/　02</small><h2>یک نشست، دو مسیر</h2>
+          <p>با قطع مسیر اصلی، دو سر تونل برای بازیابی همان نشست منتظر می‌مانند. هر دو مسیر باید به یک خروجی برسند.</p></div>
+          <div class="rs-map" aria-label="دو مسیر ارتباطی میان ایران و خارج">
+            <div><span data-icon="server"></span>ایران</div>
+            <svg viewBox="0 0 220 86" fill="none" aria-hidden="true"><path d="M0 43 C55 43 34 12 86 12 H134 C186 12 165 43 220 43" stroke="currentColor" stroke-width="2"/><path d="M0 43 C55 43 34 74 86 74 H134 C186 74 165 43 220 43" stroke="currentColor" stroke-dasharray="5 5" stroke-width="2"/><g fill="currentColor"><circle cx="110" cy="12" r="5"/><circle cx="110" cy="74" r="4"/></g></svg>
+            <div><span data-icon="server"></span>خارج</div>
+          </div>
+        </div>
+        <div id="resume-summary" class="rs-metrics"></div>
+        <div id="resume-cards"></div>
+        <div id="resume-intro" class="card rs-start">
+          <h2>اتصال دو سرور</h2>
+          <ol><li>در پنل خارج یک خروجی بسازید و پورت سرویس مقصد را وارد کنید.</li>
+          <li>کد محرمانهٔ خروجی را در پنل ایران وارد کنید و مسیرها را انتخاب کنید.</li>
+          <li>برنامه را به پورت محلی ورودی ایران متصل کنید.</li></ol>
+        </div>
+      </section>
       <section id="relays" class="page" data-sectioned hidden>
         <div class="page-head"><div><h1>مسیرها و پایش</h1><p class="muted">مقایسهٔ Paqet، HTTPS و QUIC، پایش مقصد و مدیریت اتصال‌های جدید</p></div><div class="inventory-actions">
           <button class="btn outline" type="button" data-open-receiver>ساخت گیرنده با گواهی خودکار</button>
@@ -801,6 +878,11 @@
             <div><dt>آخرین نسخه در GitHub</dt><dd id="update-latest" dir="auto">—</dd></div>
             <div><dt>آخرین بررسی</dt><dd id="update-checked">—</dd></div>
           </dl>
+          <div class="card-body resume-release">
+            <span data-icon="activity"></span><strong dir="ltr">Paqet Resume 2</strong>
+            <span id="resume-release-state" class="muted" role="status">بررسی فایل‌های موتور…</span>
+            <button type="button" class="btn outline sm" data-page-link="resume">تداوم اتصال</button>
+          </div>
           <div class="update-feedback card-body">
             <span id="update-indicator" data-icon="activity"></span>
             <p id="update-status" role="status" tabindex="-1">برای بررسی نسخهٔ جدید، دکمهٔ بالا را بزنید.</p>
@@ -1040,6 +1122,18 @@
           <div class="tool-row"><button class="btn outline sm" id="probe-now">آزمون اکنون</button><label><input type="checkbox" id="probe-live"> تکرار هر ۳۰ ثانیه تا بستن جزئیات</label></div>
           <p id="probe-result" role="status"></p>
         </section>
+        <section class="advanced probe-box">
+          <h3>ثبت قطعی وسط دانلود</h3>
+          <p class="muted">ثبت را روی هر دو سرور شروع کنید و دانلود را بازتولید کنید. وضعیت سرویس و شمارنده‌های رابط شبکه هر ۵ ثانیه، تا ۱۵ دقیقه ثبت می‌شوند.</p>
+          <div class="tool-row">
+            <button type="button" class="btn primary sm" id="start-capture"><span data-icon="activity"></span>شروع ثبت</button>
+            <button type="button" class="btn outline sm" id="mark-capture" disabled>همین الان قطع شد</button>
+            <button type="button" class="btn outline sm" id="stop-capture" disabled>پایان ثبت</button>
+            <button type="button" class="btn outline sm" id="capture-report"><span data-icon="download"></span>گزارش قابل‌اشتراک</button>
+          </div>
+          <p id="capture-status" role="status"></p>
+          <p id="capture-markers" class="muted" hidden></p>
+        </section>
         <div id="log-head" class="forward-head"><h3>گزارش سرویس</h3><button id="reload-logs" class="btn ghost sm"><span data-icon="refresh"></span>تازه‌سازی</button></div>
         <pre id="logs" class="terminal" dir="ltr"></pre>
       </div>
@@ -1117,6 +1211,50 @@
   <div class="modal-foot"><button type="button" class="btn outline" data-close>بستن</button></div>
 </dialog>
 
+<dialog id="resume-dialog" data-dialog-icon="route" aria-labelledby="resume-title">
+ <form id="resume-form">
+  <div class="modal-head"><h2 id="resume-title">تونل جدید</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+  <div class="modal-body">
+   <fieldset id="rs-base" class="rs-grid">
+    <label class="field">نقش سرور<select name="role"><option value="exit">خروجی · خارج</option><option value="entry">ورودی · ایران</option></select></label>
+    <label class="field">نوع ترافیک<select name="mode"><option value="tcp">TCP · دانلود و وب</option><option value="udp">UDP · بازی</option></select></label>
+    <label class="field">نام سرویس<input dir="ltr" name="name" required pattern="[a-z][a-z0-9\-]{0,30}" placeholder="game-01" maxlength="31"></label>
+    <label class="field">پورت محلی<input name="listen" dir="ltr" type="number" min="1024" max="65535" required value="19443"></label>
+    <label id="rs-target" class="field">پورت برنامهٔ مقصد<input type="number" min="1" max="65535" name="target" required dir="ltr" placeholder="8080"></label>
+    <fieldset id="rs-entry" class="rs-grid rs-wide">
+     <label class="field rs-wide">کد اتصال خروجی<textarea dir="ltr" name="code" rows="2" required maxlength="4000" autocomplete="off" placeholder="PQR2.…"></textarea></label>
+     <label class="field rs-wide">انتخاب مسیر<select name="source"><option value="auto">ساخت خودکار از تونل‌های فعال</option><option value="manual">فوروارد TCP موجود</option></select></label>
+     <fieldset id="rs-auto" class="rs-grid rs-wide"><label class="field">مسیر اصلی<select name="primary" required></select></label>
+      <label class="field">مسیر پشتیبان<select name="backup"></select></label>
+      <p class="muted rs-wide">اگر فوروارد موجود نباشد، پنل یک قانون محلی می‌سازد. ممکن است تونل انتخابی لحظه‌ای قطع شود.</p></fieldset>
+     <fieldset id="rs-manual" class="rs-grid rs-wide">
+      <label class="field">پورت مسیر اصلی<input name="port" type="number" min="1024" max="65535" required dir="ltr"></label>
+      <label class="field">پورت دوم · اختیاری<input name="alternate" type="number" min="1024" max="65535" dir="ltr"></label></fieldset>
+    </fieldset>
+   </fieldset>
+   <p class="rs-note" id="rs-preview"></p>
+   <details id="rs-limits"><summary>ظرفیت و سیاست بازیابی</summary>
+    <div class="rs-grid">
+     <label class="field">مهلت بازیابی · ثانیه<input type="number" name="Grace" min="10" max="300" required value="60"></label>
+     <label class="field">تعداد نشست<input type="number" name="Sessions" min="1" max="512" required value="64"></label>
+     <label class="field">بافر ارسال · MiB<input type="number" name="Memory" min="8" max="1024" required value="128"></label>
+     <label class="field">سقف Mbps · صفر آزاد<input type="number" name="Rate" min="0" max="10000" required value="0"></label>
+     <label class="field" id="rs-ttl">عمر بستهٔ بازی · ms<input type="number" name="TTL" min="20" max="2000" required value="200"></label>
+     <label class="rs-check" id="rs-warm"><input type="checkbox" name="Warm" checked>مسیر آماده‌به‌کار</label>
+     <label class="rs-check rs-wide" id="rs-drain"><input type="checkbox" name="Drain">توقف پذیرش نشست تازه و حفظ نشست‌های جاری</label>
+    </div>
+   </details>
+   <p id="rs-form-error" class="error" role="alert" hidden></p>
+  </div>
+  <div class="modal-foot"><button type="button" class="btn outline" data-close>انصراف</button><button id="rs-submit" class="btn primary">ساخت و راه‌اندازی</button></div>
+ </form>
+</dialog>
+<dialog id="rs-invite" aria-labelledby="rs-code-heading">
+ <div class="modal-head"><h2 id="rs-code-heading">کد اتصال خروجی</h2><button class="btn icon ghost" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+ <div class="modal-body"><p>کد برای اولین ورودی و به مدت ۱۵ دقیقه معتبر است. پیش از بستن آن را کپی کنید و فقط در پنل ایران وارد کنید.</p>
+ <textarea id="rs-code" aria-label="کد محرمانهٔ اتصال" dir="ltr" readonly rows="4"></textarea></div>
+ <div class="modal-foot"><button class="btn primary" id="rs-copy">کپی کد اتصال</button></div>
+</dialog>
 <dialog id="relay-dialog" data-dialog-icon="network" aria-labelledby="relay-title">
   <form id="relay-form">
     <div class="modal-head"><h2 id="relay-title">تنظیم مسیر TCP</h2><button type="button" class="btn ghost icon" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
@@ -1215,7 +1353,10 @@
 
 <dialog id="support-dialog" data-dialog-icon="file" aria-labelledby="support-title">
   <div class="modal-head"><h2 id="support-title">پیش‌نمایش گزارش قابل‌اشتراک</h2><button type="button" class="btn ghost icon" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
-  <div class="modal-body"><pre id="support-text" class="terminal" dir="ltr"></pre></div>
+  <div class="modal-body">
+    <section id="support-summary" hidden aria-label="تحلیل ثبت قطعی"></section>
+    <pre id="support-text" class="terminal" dir="ltr"></pre>
+  </div>
   <div class="modal-foot"><button id="download-support" class="btn primary"><span data-icon="download"></span>دریافت JSON</button></div>
 </dialog>
 
@@ -1236,5 +1377,33 @@
 </dialog>
 
 <div id="toast" role="status" hidden></div>
+<dialog id="display-dialog" aria-labelledby="display-title" data-dialog-icon="sliders">
+  <div class="modal-head"><h2 id="display-title">نمایش و دسترس‌پذیری</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+  <div class="modal-body">
+    <div id="display-controls">
+      <label><input type="checkbox" id="contrast">کنتراست بیشتر</label>
+      <label><input type="checkbox" id="large-text">متن بزرگ‌تر</label>
+      <label><input type="checkbox" id="quiet-motion">کاهش حرکت</label>
+      <label><input type="checkbox" id="touch-size">دکمه‌های بزرگ‌تر</label>
+    </div>
+    <h3>میان‌برهای صفحه‌کلید</h3>
+    <dl class="shortcut-list">
+      <dt><kbd dir="ltr">Ctrl / ⌘ + K</kbd></dt><dd>جست‌وجوی سریع</dd>
+      <dt><kbd>/</kbd></dt><dd>جست‌وجوی تونل</dd>
+      <dt><kbd>↑ ↓</kbd></dt><dd>حرکت در منو و نتایج</dd>
+      <dt><kbd>Home / End</kbd></dt><dd>اول و آخر منو</dd>
+      <dt><kbd>Esc</kbd></dt><dd>بستن پنجره</dd>
+      <dt><kbd>?</kbd></dt><dd>نمایش این راهنما</dd>
+    </dl>
+    <p id="display-save-state" class="muted" role="status"></p>
+  </div>
+  <div class="modal-foot"><button class="btn outline" type="button" id="display-reset">بازنشانی تنظیمات نمایش</button><button type="button" data-close class="btn primary">انجام شد</button></div>
+</dialog>
+<dialog id="jump-dialog" aria-labelledby="jump-title">
+  <div class="modal-head"><h2 id="jump-title">رفتن به صفحه یا تونل</h2><button class="btn ghost icon" type="button" data-close aria-label="بستن"><span data-icon="close"></span></button></div>
+  <div class="jump-body"><input id="jump-query" type="search" autocomplete="off" placeholder="نام صفحه یا تونل…" aria-label="نام صفحه یا تونل">
+    <small class="muted" id="jump-count" role="status" aria-atomic="true"></small>
+    <div id="jump-results"></div></div>
+</dialog>
 </body>
 </html>

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 import panel_common as p
 import yaml
+from tunnel_evidence import Capture, analyze_capture, counter, journal_events
 from tunnel_state import revision
 from tunnel_config import KCP_BOOLEAN, KCP_NUMERIC
 
@@ -36,6 +37,7 @@ class Operations:
         self.manager = manager
         self.demo = manager.demo
         self.memory = {}
+        self.capture = Capture()
 
     def listeners(self):
         if self.demo:
@@ -317,22 +319,40 @@ class Operations:
                 report["df_test"] = "inconclusive"
         return report
 
+    def diagnostic_capture(self, name, action=None):
+        if action == "mark":
+            return {"capture": self.capture.mark(name)}
+        if action in (None, "stop"):
+            return {"capture": self.capture.view(name, stop=action == "stop")}
+        if action != "start":
+            raise p.Problem("درخواست ثبت وضعیت معتبر نیست.")
+        row = next((item for item in self.manager.inventory() if item["name"] == name), None)
+        if not row or row["state"] == "unregistered":
+            raise p.Problem("برای ثبت وضعیت، یک سرویس ثبت‌شده انتخاب کنید.")
+        return {"capture": self.capture.begin(name, row["interface"], self.demo)}
+
     def diagnostic(self, name):
         manager = self.manager
         row = next((row for row in manager.inventory() if row["name"] == name), None)
         if not row:
             raise p.Problem("تونل پیدا نشد.")
-        flags = {"message too large": "packet_too_large", "message too long": "packet_too_large",
-                 "address already in use": "address_in_use", "connection refused": "connection_refused",
-                 "permission denied": "permission_denied", "timed out": "timeout"}
-        journal = manager.logs(name).lower() if name in manager.names() else ""
+        recorded = self.capture.view(name)
+        until = (recorded and recorded["ended"]) or int(time.time())
+        since = recorded["started"] if recorded else until - 900
+        registered = name in manager.names()
+        events = journal_events(name, since, self.demo, until=until) if registered else None
         core = p.run(str(p.CORE), "version", required=False).stdout if not self.demo and p.CORE.is_file() else ""
-        version = re.search(r"\bv[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.-]*", core)
-        return {"format": "paqet-diagnostic-v1", "created": datetime.now(timezone.utc).isoformat(),
+        version = re.search(r"\bv[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]*", core)
+        tuning = {key: value for key in ("smuxkalive", "smuxktimeout", "rcvwnd", "sndwnd", "dshard", "pshard")
+                  if type(value := row["advanced"].get(key)) is int}
+        return {"format": "paqet-diagnostic-v2", "created": datetime.now(timezone.utc).isoformat(),
                 "version": version.group() if version else None, "role": row["role"], "state": row["state"],
-                "mode": row["mode"], "mtu": row["mtu"], "conn": row["conn"], "restarts": row["restarts"],
-                "forwards": len(row["forwards"]), "demo": self.demo,
-                "warnings": sorted({value for label, value in flags.items() if label in journal})}
+                "mode": row["mode"] if row["mode"] in ("normal", "fast", "fast2", "fast3", "manual") else None,
+                "mtu": counter(row["mtu"]), "conn": counter(row["conn"]), "restarts": counter(row["restarts"]),
+                "tuning": tuning, "tcp_forwards": sum(item["protocol"] == "tcp" for item in row["forwards"]),
+                "udp_forwards": sum(item["protocol"] == "udp" for item in row["forwards"]),
+                "demo": self.demo, "capture": recorded, "journal_since_utc": since, "journal_until_utc": until,
+                "analysis": analyze_capture(recorded, events), "journal_events": events}
 
 
 def address(host, port):

@@ -2,8 +2,8 @@ import { $, api, confirmAction, digits, downloadJson, showError, toast } from ".
 
 const FORM = $("#checks-form");
 const RUN = $("#checks-run");
-const FIELDS = ["pasarguard", "ingress", "dns", "query", "peer_port"];
-const NAMES = {pasarguard:"سلامت پاسارگارد", ingress:"ورودی کاربران", dns:"DNS گیمینگ"};
+const FIELDS = ["pasarguard", "ingress", "dns", "query", "peer_port", "interval"];
+const NAMES = {pasarguard:"سلامت پاسارگارد", ingress:"ورودی کاربران", dns:"DNS گیمینگ", peer_link:"اتصال پنل مقابل"};
 const STAGES = {resolve:"DNS نام مقصد", tcp:"TCP", tls:"TLS", http:"HTTP /health", dns:"پاسخ DNS"};
 let pending;
 let busy;
@@ -84,12 +84,76 @@ $("#checks-client-file").addEventListener("change", async event => {
   }
 });
 
+function paintMonitor(data) {
+  const {series, events, samples, error} = data.monitor;
+  const interval = data.settings.interval;
+  const minutes = interval ? digits.format(interval / 60) : "";
+  $("#checks-monitor-status").textContent = data.demo ? "پایش دوره‌ای در حالت نمایشی اجرا نمی‌شود." :
+    ((interval ? "هر " + minutes + " دقیقه" : "پایش دوره‌ای خاموش است") + " · " +
+      digits.format(samples) + " آزمون ثبت‌شده");
+  showError("#checks-monitor-error", error);
+  const charts = $("#checks-monitor-series");
+  charts.replaceChildren();
+  for (const row of series) {
+    const card = document.createElement("article");
+    const role = row.scope === "local" ? "این سرور" : "پنل مقابل";
+    describe(card, "strong", (NAMES[row.kind] || "آزمون") + " · " + role);
+    describe(card, "code", row.target).dir = "ltr";
+    if (row.kind !== "peer_link") {
+      const meter = document.createElement("meter");
+      meter.min = 0;
+      meter.max = row.samples;
+      meter.value = row.passed;
+      meter.setAttribute("aria-label", "تعداد آزمون‌های موفق");
+      card.append(meter);
+    }
+    const label = row.stale ? "نمونهٔ قدیمی" : !row.ok ? (row.flapping ? "ناموفق و نوسانی" : "ناموفق") : row.flapping ? "نوسانی" : "موفق";
+    const tone = row.stale ? "muted" : !row.ok ? "check-down" : row.flapping ? "unstable" : "check-recovered";
+    describe(card, "b", label + " · " + digits.format(row.success_pct) + "٪ موفق", tone);
+    const strip = describe(card, "div", "", "sample-strip");
+    strip.dir = "ltr";
+    for (const point of row.recent) {
+      const mark = describe(strip, "span", point.ok ? "✓" : "×", point.ok ? "pass" : "fail");
+      const title = new Date(point.started * 1000).toLocaleString("fa-IR") + (point.ok ? " موفق" : " ناموفق");
+      mark.title = title;
+      mark.setAttribute("aria-label", title);
+    }
+    describe(card, "small", digits.format(row.passed) + " موفق از " + digits.format(row.samples) +
+      " · آخرین نمونه " + new Date(row.started * 1000).toLocaleString("fa-IR"), "muted");
+    if (row.median_ms != null) describe(card, "small", "میانه " + digits.format(row.median_ms) +
+      " · صدک ۹۵ " + digits.format(row.p95_ms) + " میلی‌ثانیه");
+    if (row.failures) describe(card, "small", digits.format(row.failures) + " شکست پیاپی", tone);
+    if (row.downtime_s) describe(card, "small", "اختلال تخمینی " + digits.format(row.downtime_s) + " ثانیه");
+    charts.append(card);
+  }
+  $("#export-health").disabled = !series.length;
+  $("#export-health").onclick = () => {
+    const routes = series.map(({scope, kind, samples, passed, median_ms, p95_ms, failures, flapping, stale, downtime_s, recent}) =>
+      ({scope, kind, samples, passed, median_ms, p95_ms, failures, flapping, stale, downtime_s, recent}));
+    downloadJson("paqet-health.json", {format:"paqet-health-v1", demo:data.demo, interval, routes});
+  };
+  if (!series.length) describe(charts, "p", "برای ساخت تاریخچه، اولین آزمون را اجرا کنید.", "muted");
+  const list = $("#checks-events");
+  list.replaceChildren();
+  for (const event of events) {
+    const entry = describe(list, "li", "");
+    const time = new Date(event.started * 1000).toLocaleString("fa-IR");
+    const scope = event.scope === "local" ? "این سرور" : "پنل مقابل";
+    describe(entry, "strong", (event.ok ? "بازیابی" : "قطع") + " · " + NAMES[event.kind] + " · " + scope,
+      event.ok ? "check-recovered" : "check-down");
+    describe(entry, "code", event.target).dir = "ltr";
+    describe(entry, "small", time, "muted");
+  }
+  if (!events.length) describe(list, "li", "تغییر وضعیت ثبت نشده است.", "muted");
+}
+
 function paint(data, updateFields) {
   state = data;
   demo = data.demo;
   const target = data.settings.ingress || "tcp://access.example.org:443";
   $("#checks-client-command").textContent = "python3 dns-check.py --endpoint " + target + " > access-report.json";
   renderClientReport();
+  if (data.monitor) paintMonitor(data);
   const { current, history } = data;
   pending = Boolean(current?.pending);
   latest = current;
@@ -118,9 +182,9 @@ function paint(data, updateFields) {
   });
   controls();
   clearTimeout(pollTimer);
-  if (pending) pollTimer = setTimeout(() => {
+  if (pending || (!data.demo && (data.settings.interval || data.monitor?.samples))) pollTimer = setTimeout(() => {
     if (!$("#service-checks").hidden && !$("#workspace").hidden) loadServiceChecks(false);
-  }, 900);
+  }, pending ? 900 : data.settings.interval ? 15000 : 60000);
 }
 
 export async function loadServiceChecks(updateFields = true) {

@@ -25,6 +25,10 @@ class InstallTransactionTest(unittest.TestCase):
         for path in (self.units, self.system, self.bin):
             path.mkdir()
         shutil.copytree(ROOT / "web", self.source / "web")
+        shutil.copytree(ROOT / "core/continuity", self.source / "core/continuity")
+        self.engine = self.bin / "paqet-resume"
+        self.template = self.units / "pqresume@.service"
+        self.config = root / "resume"
         shutil.copyfile(ROOT / "install-web.sh", self.source / "install-web.sh")
         script = self.source / "install-web.sh"
         content = script.read_text()
@@ -37,6 +41,7 @@ class InstallTransactionTest(unittest.TestCase):
             "/usr/local/bin/paqet": self.bin / "paqet",
             "/opt/paqet-panel": self.panel,
             "/etc/paqet-panel": self.state,
+            "/etc/paqet-continuity": self.config,
             "/etc/systemd/system/paqetpanel.service": self.units / "paqetpanel.service",
         }.items():
             content = content.replace(old, str(new))
@@ -94,6 +99,29 @@ if "--source-only" not in sys.argv:
             check=False,
         )
 
+    def test_installs_and_repairs_engine_preserving_pairs(self):
+        for attempt in range(2):
+            result = self.install("--local-http")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.check_output([self.engine, "--version"]), b"Paqet Resume 2\n")
+            self.assertEqual(self.template.read_bytes(), (self.source / "core/continuity/pqresume@.service").read_bytes())
+            self.assertTrue((self.state / "resume.sha256").is_file())
+            key = self.config / "pair.json"
+            if attempt == 0:
+                key.write_text("unchanged")
+                self.engine.write_bytes(b"damaged")
+                self.template.unlink()
+            else:
+                self.assertEqual(key.read_text(), "unchanged")
+
+    def test_bad_release_rejected_before_install(self):
+        for artifact in (self.source / "core/continuity/bin").glob("*.gz"):
+            artifact.write_bytes(b"invalid")
+        result = self.install("--local-http")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.engine.exists())
+        self.assertFalse(self.template.exists())
+
     def test_failed_upgrade_restores_previous_runtime(self):
         first = self.install("--local-http")
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -101,7 +129,11 @@ if "--source-only" not in sys.argv:
         token = self.state / "token"
         unit = self.units / "paqetpanel.service"
         app = self.panel / "static" / "app.js"
-        before = {path: path.read_bytes() for path in (bind, token, unit, app)}
+        self.engine.write_bytes(b"previous engine")
+        self.template.write_text("previous template")
+        receipt = self.state / "resume.sha256"
+        receipt.write_text("previous receipt")
+        before = {path: path.read_bytes() for path in (bind, token, unit, app, self.engine, self.template, receipt)}
         (self.state / "customers.json").write_text("runtime state")
 
         self.verifier.write_text(
@@ -129,6 +161,9 @@ if "--source-only" not in sys.argv:
         self.assertFalse((self.system / "enabled").exists())
         self.assertFalse((self.units / "paqetpanel.service").exists())
         self.assertFalse((self.state / "token").exists())
+        self.assertFalse(self.engine.exists())
+        self.assertFalse(self.template.exists())
+        self.assertFalse((self.state / "resume.sha256").exists())
         self.assertFalse((self.panel / "static").exists())
 
     @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -142,7 +177,7 @@ if "--source-only" not in sys.argv:
             ).strip()
 
         git("init", "-b", "main")
-        git("add", "web", "install-web.sh")
+        git("add", "web", "install-web.sh", "core/continuity")
         git(
             "-c",
             "user.name=Test",

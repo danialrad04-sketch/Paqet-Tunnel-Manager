@@ -19,6 +19,9 @@ checksum=
 listen=
 with_quic=no
 panel_dir=/opt/paqet-panel
+resume_binary=/usr/local/bin/paqet-resume
+resume_config=/etc/paqet-continuity
+legacy_rollback=no
 state_dir=/etc/paqet-panel
 unit_path=/etc/systemd/system/paqetpanel.service
 rollback_pending=no
@@ -210,9 +213,9 @@ record_revision() {
     local -a repo_git=(git -C "$source_dir" -c "safe.directory=$source_dir")
     release_revision=$("${repo_git[@]}" rev-parse --verify HEAD 2>/dev/null || true)
     repository_root=$("${repo_git[@]}" rev-parse --show-toplevel 2>/dev/null || true)
-    extra_files=$("${repo_git[@]}" ls-files --others --exclude-standard -- web 2>/dev/null || true)
+    extra_files=$("${repo_git[@]}" ls-files --others --exclude-standard -- web core/continuity 2>/dev/null || true)
     if [[ $release_revision =~ ^[a-f0-9]{40}$ && $repository_root == "$source_dir" && -z $extra_files ]] &&
-        "${repo_git[@]}" diff --quiet HEAD -- install-web.sh web; then
+        "${repo_git[@]}" diff --quiet HEAD -- install-web.sh web core/continuity; then
         revision_file=$(mktemp "$state_dir/.revision.XXXXXX")
         printf '%s\n' "$release_revision" > "$revision_file"
         mv -f -- "$revision_file" "$state_dir/revision"
@@ -238,6 +241,10 @@ print_connection() {
 finish_install() {
     local code=$?
     trap - EXIT INT TERM
+    if [[ $legacy_rollback == yes && $code != 0 ]]; then
+        restore_resume "$staging/backup" "${unit_path%/*}/pqresume@.service" "$state_dir" &&
+            systemctl daemon-reload || { echo "Inspect Resume backup in $staging" >&2; exit "$code"; }
+    fi
     if [[ $rollback_pending == yes && $code != 0 ]]; then
         if restore_panel "$staging/backup" "$panel_dir" "$state_dir" "$unit_path"; then
             echo 'Panel installation failed. The previous installation state was restored.' >&2
@@ -257,6 +264,7 @@ source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ -f "$source_dir/web/panel.py" ]] ||
     { echo 'Missing panel files. Use bootstrap-web.sh for installation from GitHub.' >&2; exit 1; }
 source "$source_dir/web/install-transaction.sh"
+source "$source_dir/core/continuity/release.sh"
 install_dependencies
 /usr/bin/python3 -B "$source_dir/web/verify_install.py" --source-only
 staging=$(mktemp -d)
@@ -264,16 +272,28 @@ trap finish_install EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+prepare_resume "$source_dir/core/continuity" "$staging/resume"
 install_core
 install -d -m 0755 "$panel_dir"
 install -d -m 0700 "$state_dir"
 if [[ $shared_lock != yes || ${PAQET_INSTALL_ROLLBACK_MANAGED:-0} != 1 ]]; then
     snapshot_panel "$staging/backup" "$panel_dir" "$state_dir" "$unit_path"
     rollback_pending=yes
+elif [[ ${PAQET_RESUME_BACKUP:-0} != 1 ]]; then
+    # An older self-updater only knows how to restore the web panel.
+    snapshot_resume "$staging/backup" "${unit_path%/*}/pqresume@.service" "$state_dir"
+    legacy_rollback=yes
 fi
 configure_python
 install_panel_files
+install_resume "$staging/resume" "$resume_binary" "${unit_path%/*}/pqresume@.service" "$resume_config" "$state_dir"
 start_service
 record_revision
 rollback_pending=no
 print_connection
+# The verified panel is now committed. A failed live handover leaves the
+# existing worker in charge and can be retried from its service card.
+if [[ -d "$resume_config" ]]; then
+    /usr/bin/python3 -B "$panel_dir/continuity.py" --activate-entries ||
+        echo "Check pending Resume upgrades on the continuity page." >&2
+fi

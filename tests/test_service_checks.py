@@ -139,3 +139,69 @@ class ServiceChecksTest(unittest.TestCase):
         self.assertEqual(result["status"], "REFUSED")
         self.assertFalse(result["ok"])
         self.assertIn("مجوز", result["detail"])
+
+    def test_scheduled_failure_and_recovery_persist_across_restart(self):
+        observations = iter((True, False, True))
+
+        def probe(kind, target, _query):
+            ok = next(observations)
+            return {"kind": kind, "ok": ok, "target": target, "ms": 15 if ok else 2000}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "checks.json"
+            service = ServiceChecks(path, probe=probe)
+            self.assertIsNone(service.schedule(100))
+            service.change(
+                {
+                    "action": "save",
+                    "ingress": "tcp://edge.example.org:443",
+                    "interval": 60,
+                }
+            )
+            for index in range(3):
+                now = 100 + 60 * index
+                self.assertIsNotNone(service.schedule(now))
+                deadline = time.monotonic() + 2
+                while (
+                    service.view()["current"]["pending"] and time.monotonic() < deadline
+                ):
+                    time.sleep(0.01)
+                self.assertIsNone(service.schedule(now + 59))
+            loaded = ServiceChecks(path).view()
+            self.assertEqual(loaded["settings"]["interval"], 60)
+            self.assertEqual(loaded["monitor"]["samples"], 3)
+            self.assertEqual(
+                [row["ok"] for row in loaded["monitor"]["events"]], [True, False]
+            )
+            stats = loaded["monitor"]["series"][0]
+            self.assertEqual(
+                (stats["passed"], stats["samples"], stats["p95_ms"]), (2, 3, 15)
+            )
+            self.assertFalse(path.with_suffix(".history.json").stat().st_mode & 0o077)
+
+    def test_monitor_runs_in_background_without_browser_request(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            called = threading.Event()
+
+            def probe(kind, target, _query):
+                called.set()
+                return {"kind": kind, "ok": True, "target": target, "ms": 7}
+
+            service = ServiceChecks(Path(temporary) / "checks.json", probe=probe)
+            service.change(
+                {
+                    "action": "save",
+                    "ingress": "tcp://edge.example.org:443",
+                    "interval": 300,
+                }
+            )
+            service.start_monitor()
+            try:
+                self.assertTrue(called.wait(3))
+                self.assertEqual(service.view()["current"]["source"], "scheduled")
+                deadline = time.monotonic() + 2
+                while service.view()["current"]["pending"] and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertFalse(service.view()["current"]["pending"])
+            finally:
+                service.stop_monitor()

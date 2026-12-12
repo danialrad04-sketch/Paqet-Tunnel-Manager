@@ -36,7 +36,19 @@ class UpdateApprovalTest(unittest.TestCase):
                 manager.apply(TARGET)
 
 
-    def test_one_click_installs_only_when_a_new_revision_is_available(self):
+    def test_repair_same_revision_when_engine_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "revision").write_text(BASE + "\n")
+            manager = updates.Updates(directory)
+            manager.install_after_check = True
+            with patch.object(updates, "get_commits", return_value=[{"sha": BASE}]), patch.object(relay.p, "run") as launch:
+                manager.fetch()
+            self.assertTrue(manager.view()["check"]["repair"])
+            self.assertEqual(launch.call_args.args[-2:], (BASE, BASE))
+
+    @patch.object(updates, "release_ready", return_value=True)
+    def test_one_click_installs_only_when_a_new_revision_is_available(self, ready):
         for newest, demo in ((TARGET, False), (BASE, False), (TARGET, True)):
             with self.subTest(newest=newest, demo=demo), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
@@ -117,6 +129,7 @@ class UpdateWorkerTest(unittest.TestCase):
                 for line, value in {
                     "repository=https://github.com/danialrad04-sketch/Paqet-Tunnel-Manager.git": "repository=" + repo.as_uri(),
                     "state=/etc/paqet-panel": f"state={state}",
+                    "resume_binary=/usr/local/bin/paqet-resume": f"resume_binary={base}/paqet-resume",
                     "panel=/opt/paqet-panel": f"panel={panel}",
                     "unit=/etc/systemd/system/paqetpanel.service": f"unit={unit}",
                     "/run/lock/paqet-panel-install.lock": str(base / "install.lock"),

@@ -330,6 +330,9 @@ WantedBy=multi-user.target
         return {"yaml": text, "forwards": config.get("forward") or [], "revision": revision(text)}
 
     def gaming_dns_forward(self, name, target_port):
+        return self.continuity_forward(name, target_port)
+
+    def continuity_forward(self, name, target_port):
         rows = self.inventory()
         row = next((item for item in rows if item["name"] == name and item["role"] == "client" and item["state"] == "active"), None)
         if not row:
@@ -352,7 +355,7 @@ WantedBy=multi-user.target
             used.add(endpoint(rule.get("listen"), True)[1])
         port = next((candidate for candidate in range(24553, 24653) if candidate not in used), None)
         if port is None:
-            raise Problem("پورت محلی آزاد برای انتقال DNS پیدا نشد.")
+            raise Problem("پورت محلی آزاد برای انتقال پیدا نشد.")
         config["forward"] = [*(config.get("forward") or []), {"listen": f"127.0.0.1:{port}", "target": target, "protocol": "tcp"}]
         updated = yaml.safe_dump(config, sort_keys=False)
         self.replace_config(name, {"revision": current["revision"], "yaml": updated})
@@ -814,11 +817,13 @@ def main():
             raise SystemExit(0)
 
         previous_handler = signal.signal(signal.SIGTERM, terminate)
+        server.service_checks.start_monitor()
         try:
             print(f"Listening on {bind}:{port}", flush=True)
             server.serve_forever()
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
+            server.service_checks.stop_monitor()
             if bot_node:
                 bot_node.shutdown()
                 bot_node.server_close()

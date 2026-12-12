@@ -97,13 +97,14 @@ function setMenu(open) {
   $("main").inert = open;
   $("#menu-open").setAttribute("aria-expanded", String(open));
   $("#scrim").hidden = !open;
+  $("#skip-content").inert = open;
   if (open) $("#menu-close").focus();
   else if (wasOpen && mobileLayout.matches) $("#menu-open").focus();
 }
 mobileLayout.addEventListener("change", () => setMenu(false));
 setMenu(false);
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && $("#sidebar").classList.contains("open")) setMenu(false);
+  if (event.key === "Escape" && !document.querySelector("dialog[open]") && $("#sidebar").classList.contains("open")) setMenu(false);
 });
 $("#menu-open").onclick = () => setMenu(true);
 $("#menu-close").onclick = $("#scrim").onclick = () => setMenu(false);
@@ -142,10 +143,15 @@ function toast(message, error = false) {
   clearTimeout(toastTimeout);
   toastTimeout = setTimeout(() => { $("#toast").hidden = true; }, 3300);
 }
+let sessionGeneration = 0;
 async function api(path, body, keepLogin = true) {
+  const generation = sessionGeneration;
+  const controller = new AbortController();
+  const timer = path === "overview" ? setTimeout(() => controller.abort(), 12000) : null;
   let response;
   try {
     response = await fetch("/api/" + path, {
+      signal: controller.signal,
       cache: "no-store",
       credentials: "same-origin",
       ...(body === undefined ? {} : {
@@ -153,16 +159,24 @@ async function api(path, body, keepLogin = true) {
       }),
     });
   } catch {
+    clearTimeout(timer);
+    if (controller.signal.aborted) throw new Error("زمان دریافت وضعیت میزبان تمام شد.");
     throw new Error("مرورگر به همین پنل دسترسی ندارد. نشانی پنل و وضعیت پراکسی یا اتصال SSH را بررسی کنید.");
   }
+  let data;
+  try {
+    data = await response.json().catch(() => null);
+  } finally { clearTimeout(timer); }
+  if (generation !== sessionGeneration) throw new Error("نشست تغییر کرده است.");
   if (response.status === 401 && keepLogin) showLogin();
-  const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     throw new Error(data?.error || (response.ok ? "پاسخ API پنل معتبر نیست." : "پنل پاسخ HTTP " + response.status + " برگرداند."));
   }
   return data;
 }
 function showLogin() {
+  sessionGeneration++;
+  document.dispatchEvent(new Event("paqet-session-ended"));
   document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
   $("#workspace").hidden = true;
   $("#checks-key").value = "";
@@ -238,7 +252,7 @@ async function jsonFile(input) {
 
 function animateWorkspaceTabs(nav, previous, current) {
   if (!previous || !current || previous === current || !current.offsetWidth ||
-      matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      document.documentElement.classList.contains("quiet-motion") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   nav.querySelector(".workspace-tab-trail")?.remove();
   const bounds = nav.getBoundingClientRect();
   const before = previous.getBoundingClientRect();
@@ -270,3 +284,53 @@ function selectPanelView(root, name) {
 }
 
 export { animateWorkspaceTabs, selectPanelView, $, api, cell, confirmAction, digits, downloadFile, downloadJson, icon, iconElement, jsonFile, labelButton, listButton, listEntry, reportList, setMenu, showError, showLogin, toast };
+
+const displayDialog = $("#display-dialog");
+const preferenceKey = "paqet.display.v1";
+const preferences = Array.from(document.querySelectorAll("#display-controls input"));
+function updateDisplay(saved, persist) {
+  const values = {};
+  for (const control of preferences) {
+    control.checked = saved[control.id] === true;
+    document.documentElement.classList.toggle(control.id, control.checked);
+    values[control.id] = control.checked;
+  }
+  if (!persist) return;
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify(values));
+    $("#display-save-state").textContent = "تنظیمات در همین مرورگر ذخیره شد.";
+  } catch {
+    $("#display-save-state").textContent = "ذخیره‌سازی مرورگر در دسترس نیست. تغییرات تا بارگذاری مجدد فعال‌اند.";
+  }
+}
+try { updateDisplay(JSON.parse(localStorage.getItem(preferenceKey)) || {}, false); }
+catch { updateDisplay({}, false); }
+$("#display-controls").onchange = () => updateDisplay(Object.fromEntries(preferences.map(c => [c.id,c.checked])), true);
+$("#display-reset").onclick = () => updateDisplay({}, true);
+$("#display-options").onclick = () => displayDialog.showModal();
+$("#skip-content").onclick = () => {
+  const current = $("#sidebar [aria-current=page]");
+  const title = document.getElementById(current.dataset.page).querySelector("h1,h2");
+  title.tabIndex = -1;
+  title.focus();
+  title.scrollIntoView({block:"start"});
+};
+$("#sidebar").addEventListener("keydown", event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || !event.target.matches("button")) return;
+  const items = Array.from(document.querySelectorAll("#sidebar nav button, #sidebar .sidebar-bottom button"))
+    .filter(button => !button.disabled && button.getClientRects().length);
+  const position = items.indexOf(event.target);
+  const index = {ArrowDown:(position+1)%items.length, ArrowUp:position<=0 ? items.length-1 : position-1,
+    Home:0, End:items.length-1}[event.key];
+  if (!Number.isInteger(index)) return;
+  event.preventDefault();
+  items[index].focus();
+});
+document.addEventListener("keydown", event => {
+  if ($("#workspace").hidden || document.querySelector("dialog[open]") ||
+      event.target.closest("input,textarea,select,[contenteditable]") || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "?" || event.key === "؟") {
+    event.preventDefault();
+    displayDialog.showModal();
+  }
+});

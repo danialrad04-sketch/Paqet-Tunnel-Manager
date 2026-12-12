@@ -10,6 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import panel_common as p
+from continuity import release_ready
 
 REPOSITORY = "danialrad04-sketch/Paqet-Tunnel-Manager"
 FEED = f"https://api.github.com/repos/{REPOSITORY}/commits?sha=main&per_page=16"
@@ -88,7 +89,8 @@ class Updates:
             if isinstance(cached, dict) and cached.get("latest") == installed:
                 check = {**cached, "status": "current", "base": installed}
         return {"installed": installed, "check": check, "installation": self.installation(),
-                "repo": REPOSITORY, "demo": self.demo}
+                "repo": REPOSITORY, "demo": self.demo,
+                "resume_ready": self.demo or release_ready(self.directory)}
 
     def start_check(self, install=False):
         with self.lock:
@@ -112,7 +114,9 @@ class Updates:
             changes = commits
             if known is not None:
                 changes = commits[:known or 6]
-            result = {"status": "available" if current != latest else "current", "checked": checked,
+            repair = not self.demo and current == latest and not release_ready(self.directory)
+            result = {"status": "available" if current != latest or repair else "current",
+                      "repair": repair, "checked": checked,
                       "latest": latest, "base": current, "changes": changes,
                       "limited": known is None and current is not None}
         except HTTPError as error:

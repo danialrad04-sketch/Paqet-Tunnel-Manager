@@ -27,7 +27,7 @@ STATIC_FILES = {
     "/dns-check.py": ("dns-check.py", "text/plain; charset=utf-8"),
     **{
         f"/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8")
-        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks")
+        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks", "workspace", "comparison", "continuity")
     },
 }
 FONTS = {f"/fonts/{name}.woff2" for name in ("vazirmatn", "jetbrains-mono")}
@@ -225,7 +225,7 @@ class Panel(BaseHTTPRequestHandler):
                 or service.demo or not service.allows(self.headers.get("Authorization", ""))):
             return self.error(403, "اتصال خصوصی پنل پذیرفته نشد.")
         if method == "POST":
-            return self.answer(200, {"id": service.start(include_peer=False)})
+            return self.answer(200, {"id": service.start(include_peer=False, source="peer")})
         query = urlsplit(self.path).query
         run = re.fullmatch(r"run=([a-f0-9]{16})", query)
         if query and not run:
@@ -326,6 +326,7 @@ class Panel(BaseHTTPRequestHandler):
             200,
             {
                 **self.manager.health(),
+                "checks": self.server.service_checks.overview_counts(),
                 "quic": bool(self.server.relay.quic) or self.manager.demo,
             },
         )
@@ -454,6 +455,10 @@ class Panel(BaseHTTPRequestHandler):
                 raise Problem("عملیات DNS معتبر نیست.")
         self.answer(200, result)
 
+    def resume(self, _host):
+        from continuity import operate
+        self.answer(200, operate(self.manager, self.payload() if self.command == "POST" else None))
+
     def view_relays(self, _host):
         self.answer(200, self.server.relay.call("view"))
 
@@ -571,6 +576,9 @@ class Panel(BaseHTTPRequestHandler):
                 self.answer(200, manager.operations.preflight(name))
             case "GET", "diagnostic":
                 self.answer(200, manager.operations.diagnostic(name))
+            case _, "capture":
+                action = self.payload().get("action", "") if method == "POST" else None
+                self.answer(200, manager.operations.diagnostic_capture(name, action))
             case "POST", "forwards":
                 self.replace_forwards(name)
                 self.answer(200, {})
@@ -620,6 +628,8 @@ API_ROUTES = {
     ("POST", "/api/game-vpn"): Panel.change_vpn,
     ("GET", "/api/gaming-dns"): Panel.view_gaming_dns,
     ("POST", "/api/gaming-dns"): Panel.change_gaming_dns,
+    ("GET", "/api/resume"): Panel.resume,
+    ("POST", "/api/resume"): Panel.resume,
     ("GET", "/api/relays"): Panel.view_relays,
     ("POST", "/api/relays"): Panel.change_relay,
     ("POST", "/api/xray-profiles"): Panel.create_xray_profiles,
@@ -641,6 +651,7 @@ DIRECT_TUNNEL_OPERATIONS = {
     "restore",
     "history",
     "diagnostic",
+    "capture",
     "core-probe",
 }
 TUNNEL_OPERATIONS = DIRECT_TUNNEL_OPERATIONS | {

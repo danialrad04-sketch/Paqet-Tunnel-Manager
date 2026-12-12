@@ -21,6 +21,9 @@ snapshot_panel() {
         fi
     done
 
+    if [[ -n ${resume_binary:-} ]]; then
+        snapshot_resume "$backup" "${unit_path%/*}/pqresume@.service" "$state_dir" || return
+    fi
     local active=no enabled
     if systemctl is-active --quiet "${unit_path##*/}"; then
         active=yes
@@ -89,6 +92,7 @@ restore_panel() {
         restore_item "$backup/units/$name" "$entry" "$failed/units/$name" || return
     done
 
+    restore_resume "$backup" "${unit_path%/*}/pqresume@.service" "$state_dir" || return
     if [[ $current != "$enabled" ]]; then
         case $enabled in
             enabled) systemctl enable --no-reload "$service" || return ;;
@@ -117,4 +121,25 @@ verify_restored_panel() {
         sleep 1
     done
     return 1
+}
+
+# Save only release files. Pairing keys, per-customer policies and session
+# state are never replaced during installation or rollback.
+snapshot_resume() {
+    local backup=$1 template=$2 state=$3 entry
+    mkdir -p -- "$backup/resume" || return
+    for entry in "$resume_binary" "$template" "$state/resume.sha256"; do
+        if [[ -e $entry || -L $entry ]]; then
+            cp -a -- "$entry" "$backup/resume/" || return
+        fi
+    done
+}
+
+restore_resume() {
+    local backup=$1 template=$2 state=$3 entry
+    [[ -d "$backup/resume" ]] || return 0
+    mkdir -p -- "$backup/failed/resume" || return
+    for entry in "$resume_binary" "$template" "$state/resume.sha256"; do
+        restore_item "$backup/resume/${entry##*/}" "$entry" "$backup/failed/resume/${entry##*/}" || return
+    done
 }
