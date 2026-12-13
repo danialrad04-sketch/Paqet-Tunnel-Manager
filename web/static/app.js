@@ -1,3 +1,4 @@
+import { loadPair, pairOptions, loadBackups } from "./paired.js";
 import { paintWatch } from "./path-watch.js";
 import {loadResume} from "./continuity.js";
 import { configureComparison } from "./comparison.js";
@@ -367,6 +368,7 @@ async function refresh() {
     updateTransportAvailability(overview.quic);
     tunnels = overview.tunnels;
     paintWatch(overview,openDetails);
+    pairOptions(tunnels);
     const topology = topologies[overview.topology] || topologies.unknown;
     $("#topology").textContent = $("#hero-topology").textContent = topology;
     $("#hero-region").textContent = regions[overview.region] || "موقعیت تعیین نشده";
@@ -439,7 +441,8 @@ function selectPage(page, {history = true, focus = false} = {}) {
   if (page === "updates") loadUpdates();
   if (page === "host" && !$("#host-network").hidden) loadReport();
   if (page === "servers") {
-    if ($("#servers-archive").hidden) loadHosts();
+    if (!$("#servers-paired").hidden) loadPair(tunnels);
+    else if ($("#servers-archive").hidden) loadHosts();
     else loadArchives();
   }
   if (focus) {
@@ -462,7 +465,8 @@ document.addEventListener("click", event => {
   selectPanelView(root, name);
   if (root.id === "host" && name === "network") loadReport();
   if (root.id === "servers") {
-    if (name === "archive") loadArchives();
+    if (name === "paired") loadPair(tunnels);
+    else if (name === "archive") loadArchives();
     else loadHosts();
   }
   if (root.id === "relays" && name === "routes") loadRelays();
@@ -565,6 +569,7 @@ hostsForm.onsubmit = async (event) => {
   finally { button.disabled = false; }
 };
 async function loadArchives() {
+  loadBackups();
   const list = $("#archives-list");
   showError("#archives-error");
   try {

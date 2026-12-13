@@ -1204,3 +1204,13 @@ html.quiet-motion *,html.quiet-motion *::before,html.quiet-motion *::after{anima
  .path-facts dd{margin:0}
  #path-repair{width:100%}
 }
+
+.pair-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:16px;margin-block:18px}
+.pair-grid>form,.pair-grid>section{display:flex;flex-direction:column;gap:14px;min-width:0;background:var(--bg-elev);border:1px solid var(--border);border-radius:var(--radius-lg);padding:18px}
+.pair-grid h3{margin:0;font-size:15px}
+.pair-grid dl{display:grid;grid-template-columns:auto minmax(0,1fr);margin:0;gap:10px;font-size:13px}
+.pair-grid dt{color:var(--muted)}
+.pair-grid dd{margin:0;text-align:left;direction:ltr;font-family:var(--mono)}
+.pair-grid dd.different{color:var(--warn)}
+#servers-paired p{line-height:1.9;margin-block:10px}
+#pair-note{color:var(--warn)}

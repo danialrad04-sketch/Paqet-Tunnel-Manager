@@ -939,6 +939,7 @@
         <div class="page-head"><div><h1>سرورها و آرشیو</h1><p class="muted">دفتر پنل‌های دیگر و تونل‌های حذف‌شدهٔ قابل بازیابی</p></div></div>
         <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های سرورها و آرشیو">
           <button type="button" class="btn" data-section-tab="directory" aria-controls="servers-directory" aria-current="page">دفتر سرورها</button>
+          <button type="button" class="btn" data-section-tab="paired" aria-controls="servers-paired">مدیریت دو سمت</button>
           <button type="button" class="btn" data-section-tab="archive" aria-controls="servers-archive">آرشیو تونل‌ها</button>
         </nav>
         <div class="workspace-view" id="servers-directory" data-section-view="directory">
@@ -958,7 +959,80 @@
           <ul id="hosts-list" class="admin-list"></ul>
         </article>
         </div>
+        <div class="workspace-view" id="servers-paired" data-section-view="paired" hidden>
+          <article class="card path-board">
+            <div class="card-head">
+              <div><h2>مدیریت مشترک تونل</h2><p id="pair-status" class="muted" role="status"></p></div>
+              <button type="button" class="btn outline sm" id="pair-refresh">تازه‌سازی وضعیت</button>
+            </div>
+            <p class="error banner" role="alert" id="pair-error" hidden></p>
+            <div id="pair-setup" hidden>
+              <p class="muted">بین دو پنل یک مسیر خصوصی مستقل از تونل در حال تغییر لازم است. روی سمت کلاینت، پورت محلی SSH را به پورت پنل سرور هدایت کنید. ساعت دو سرور باید هماهنگ باشد.</p>
+              <div class="pair-grid">
+                <form method="post" id="pair-invite">
+                  <h3>۱ · روی پنل سرور</h3>
+                  <label class="field">تونل سرور<select name="name" class="select" dir="ltr" required></select></label>
+                  <label><input type="checkbox" name="write"> اجازهٔ تغییر آزمایشی حالت KCP و MTU</label>
+                  <button class="btn outline" type="submit">صدور دعوت یک‌بارمصرف</button>
+                  <label id="pair-code-box" class="field" hidden>کد محرمانه · اعتبار ۵ دقیقه<input id="pair-code" dir="ltr" readonly autocomplete="off"></label>
+                </form>
+                <form method="post" id="pair-join">
+                  <h3>۲ · روی پنل کلاینت</h3>
+                  <label class="field">تونل کلاینت<select name="name" class="select" dir="ltr" required></select></label>
+                  <label class="field">پورت محلی روی 127.0.0.1<input name="port" type="number" dir="ltr" min="1" max="65535" required placeholder="18765"></label>
+                  <label class="field">کد دعوت<input type="password" dir="ltr" name="code" autocomplete="off" required maxlength="64" pattern="[0-9a-f]{64}"></label>
+                  <button class="btn primary" type="submit">اتصال دو پنل</button>
+                </form>
+              </div>
+            </div>
+            <div id="pair-connected" hidden>
+              <div class="pair-grid" id="pair-summary" hidden>
+                <section><h3>کلاینت · این میزبان</h3><dl id="pair-local"></dl></section>
+                <section><h3>سرور · همتا</h3><dl id="pair-remote"></dl></section>
+              </div>
+              <p id="pair-diff" class="muted"></p>
+              <form method="post" id="pair-trial" class="form-grid" hidden>
+                <label class="field">حالت مشترک<select name="mode" dir="ltr" class="select"><option>normal</option><option>fast</option><option>fast2</option><option>fast3</option></select></label>
+                <label class="field">MTU مشترک<input name="mtu" type="number" dir="ltr" min="576" max="1450" required></label>
+                <p class="muted wide">هنگام تغییر، سرویس فعال هر سمت جداگانه راه‌اندازی مجدد می‌شود. بدون ثبت نهایی، هر پنل پس از ۱۰ دقیقه برای بازگشت اقدام می‌کند.</p>
+                <button class="btn primary" type="submit">پیش‌نمایش و آزمایش</button>
+              </form>
+              <p id="pair-note" role="status"></p>
+              <details id="pair-history" hidden><summary>تاریخچهٔ تغییرات این جفت</summary><ul id="pair-log"></ul></details>
+              <div class="path-tools">
+                <button id="pair-commit" class="btn primary" type="button" hidden>بررسی پاسخ و ثبت نهایی</button>
+                <button id="pair-undo" class="btn outline" type="button" hidden>لغو آزمایش و بازگشت</button>
+                <button id="pair-release" class="btn destructive" type="button" hidden>پایان دستی پیگیری</button>
+              </div>
+            </div>
+            <button type="button" id="pair-revoke" hidden class="btn ghost sm">لغو دسترسی در این پنل</button>
+          </article>
+        </div>
         <div class="workspace-view" id="servers-archive" data-section-view="archive" hidden>
+        <article class="card path-board" id="scheduled">
+          <div class="card-head"><div><h2>پشتیبان رمزگذاری‌شده</h2><p class="muted">هفت نسخهٔ آخر فایل YAML هر تونل روی این میزبان نگه‌داری می‌شود. برای بازیابی پس از خرابی سرور یک نسخه را جای دیگری ذخیره کنید.</p></div>
+          <button type="button" class="btn outline sm" id="backup-reload">تازه‌سازی</button></div>
+          <p role="alert" id="backup-error" class="error banner" hidden></p>
+          <div class="pair-grid">
+            <form method="post" id="backup-plan">
+              <h3>زمان‌بندی محلی</h3>
+              <label class="field">تونل<select class="select" dir="ltr" name="name" required></select></label>
+              <label class="field">فاصلهٔ ثبت<select name="hours" class="select"><option value="24">هر ۲۴ ساعت</option><option value="12">هر ۱۲ ساعت</option><option value="6">هر ۶ ساعت</option></select></label>
+              <label class="field">عبارت بازیابی، حداقل ۱۶ نویسه<input type="password" name="password" minlength="16" maxlength="128" required autocomplete="new-password"></label>
+              <label class="field">تکرار عبارت<input type="password" name="repeat" minlength="16" maxlength="128" required autocomplete="new-password"></label>
+              <small class="muted">عبارت را در جای امن نگه دارید. پنل برای تهیهٔ نسخه‌های بعدی فقط کلید عمومی را ذخیره می‌کند. نسخه‌های قبلی با عبارت قبلی باز می‌شوند.</small>
+              <button type="submit" class="btn primary">ذخیره و تهیهٔ اولین نسخه</button>
+            </form>
+            <form method="post" id="backup-unlock">
+              <h3>باز کردن نسخهٔ دانلودشده</h3>
+              <label class="field">فایل پشتیبان زمان‌بندی‌شده<input type="file" name="bundle" required accept=".json,application/json"></label>
+              <label class="field">عبارت همان نسخه<input type="password" name="password" required minlength="16" maxlength="128" autocomplete="off"></label>
+              <p class="muted">فایل و عبارت به همین پنل ارسال می‌شوند. فقط از طریق HTTPS یا اتصال محلی امن استفاده کنید. خروجی YAML حاوی کلید محرمانه است. تنظیمات فعلی تغییر نمی‌کند.</p>
+              <button class="btn outline" type="submit">رمزگشایی و دریافت YAML</button>
+            </form>
+          </div>
+          <div class="pair-grid" id="backup-list"></div>
+        </article>
         <article class="card">
           <div class="card-head"><div><h2>آرشیو تونل‌ها</h2><p class="muted">تونل‌های حذف‌شده با تنظیمات کامل نگه‌داری می‌شوند.</p></div></div>
           <p class="error banner" id="archives-error" role="alert" hidden></p>

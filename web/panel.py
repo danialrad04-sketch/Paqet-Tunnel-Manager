@@ -834,6 +834,9 @@ def main():
     from panel_http import Panel, PanelServer, Sessions, trusted_proxy_origin
     from service_checks import ServiceChecks
     from path_watch import PathWatch
+    from paired import Paired
+    from scheduled_backup import ScheduledBackup
+    from tempfile import TemporaryDirectory
     from relay import Relay
     from updates import Updates
     from telegram_node import start_node
@@ -863,6 +866,9 @@ def main():
         server.service_checks = ServiceChecks(STATE / "service-checks.json", options.demo)
         port = server.server_port
         server.manager = Manager(options.demo, port)
+        scratch = TemporaryDirectory() if options.demo else None
+        server.backups = ScheduledBackup((Path(scratch.name) if scratch else STATE) / "scheduled", server.manager, server.writes)
+        server.paired = Paired(None if options.demo else STATE / "paired.json", server.manager, server.writes)
         server.watch = PathWatch(STATE / "path-watch.json", server.manager, server.writes)
         server.relay = Relay(STATE, options.demo, port)
         server.game_vpn = GameVPN(STATE, server.manager)
@@ -879,12 +885,20 @@ def main():
 
         previous_handler = signal.signal(signal.SIGTERM, terminate)
         server.service_checks.start_monitor()
+        server.backups.thread.start()
+        server.paired.thread.start()
         server.watch.thread.start()
         try:
             print(f"Listening on {bind}:{port}", flush=True)
             server.serve_forever()
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
+            server.backups.stop.set()
+            server.backups.thread.join(timeout=3)
+            if scratch:
+                scratch.cleanup()
+            server.paired.stop.set()
+            server.paired.thread.join(timeout=3)
             server.watch.stop.set()
             server.watch.wake.set()
             server.watch.thread.join(timeout=3)

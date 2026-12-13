@@ -20,6 +20,7 @@ from host_stats import host_report
 from tunnel_jobs import ID as JOB_ID, TunnelJobs
 from panel_common import EXISTING_NAME, Problem, number, unit
 from service_checks import HOST, PEER_PATH
+from paired import ROUTE as PAIR_ROUTE, LIMIT as PAIR_LIMIT
 
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {
@@ -28,7 +29,7 @@ STATIC_FILES = {
     "/dns-check.py": ("dns-check.py", "text/plain; charset=utf-8"),
     **{
         f"/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8")
-        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks", "workspace", "comparison", "continuity", "path-watch")
+        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks", "workspace", "comparison", "continuity", "path-watch", "paired")
     },
 }
 FONTS = {f"/fonts/{name}.woff2" for name in ("vazirmatn", "jetbrains-mono")}
@@ -221,6 +222,21 @@ class Panel(BaseHTTPRequestHandler):
         try:
             host = self.headers.get("Host")
             path = urlsplit(self.path).path
+            if path == PAIR_ROUTE:
+                if (
+                    method != "POST" or self.client_address[0] != "127.0.0.1" or host != "127.0.0.1"
+                    or self.headers.get("Origin") is not None or not hasattr(self.server, "paired")
+                    or number(self.headers.get("Content-Length"), 2, MAX_PAYLOAD, "اندازه") > PAIR_LIMIT
+                ):
+                    return self.error(403, "ارتباط خصوصی لازم است.")
+                packet = self.payload()
+                if not self.server.writes.acquire(blocking=False):
+                    return self.error(409, "پنل مشغول است.")
+                try:
+                    result = self.server.paired.receive(packet)
+                finally:
+                    self.server.writes.release()
+                return self.answer(200, result)
             if path == PEER_PATH:
                 return self.peer_request(method)
             origin = getattr(self.server, "proxy_origin", "")
@@ -360,6 +376,18 @@ class Panel(BaseHTTPRequestHandler):
             case _:
                 raise Problem("عملیات به‌روزرسانی معتبر نیست.")
         self.answer(202, updates.view())
+
+    def backup_view(self, _host):
+        return self.answer(200, self.server.backups.view())
+
+    def backup_change(self, _host):
+        return self.answer(200, self.server.backups.command(self.payload()))
+
+    def paired_view(self, _host):
+        return self.answer(200, self.server.paired.view())
+
+    def paired_change(self, _host):
+        return self.answer(200, self.server.paired.command(self.payload()))
 
     def watch_change(self, _host):
         data = self.payload()
@@ -673,6 +701,10 @@ class Panel(BaseHTTPRequestHandler):
 
 
 API_ROUTES = {
+    ("GET", "/api/scheduled"): Panel.backup_view,
+    ("POST", "/api/scheduled"): Panel.backup_change,
+    ("GET", "/api/paired"): Panel.paired_view,
+    ("POST", "/api/paired"): Panel.paired_change,
     ("POST", "/api/path-watch"): Panel.watch_change,
     ("POST", "/api/logout"): Panel.logout,
     ("GET", "/api/service-checks"): Panel.service_checks,
