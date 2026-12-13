@@ -1,3 +1,4 @@
+import { paintWatch } from "./path-watch.js";
 import {loadResume} from "./continuity.js";
 import { configureComparison } from "./comparison.js";
 import { configureWorkspace, matchingTunnels, paintAccess } from "./workspace.js";
@@ -365,6 +366,7 @@ async function refresh() {
     latestOverview = overview;
     updateTransportAvailability(overview.quic);
     tunnels = overview.tunnels;
+    paintWatch(overview,openDetails);
     const topology = topologies[overview.topology] || topologies.unknown;
     $("#topology").textContent = $("#hero-topology").textContent = topology;
     $("#hero-region").textContent = regions[overview.region] || "موقعیت تعیین نشده";
@@ -840,6 +842,7 @@ function renderDetails() {
   $('.service-actions [data-action="start"]').hidden=tunnel.state==="active";
   $('.service-actions [data-action="stop"]').hidden=tunnel.state==="inactive";
   $("#tuning").hidden=!tunnel.tunable;
+  $("#wire-check").hidden=!tunnel.tunable;
   $("#edit-config").hidden = !tunnel.editable;
   $("#edit-forward").hidden = $("#edit-config").hidden || tunnel.role !== "client";
   $("#config-history").hidden = !tunnel.editable;
@@ -1110,6 +1113,49 @@ tune.onsubmit=async event=>{
   }catch(error){if(selected===name)showError("#detail-error",error.message);}
   finally{$("#tune-read").disabled=false;if(name===selected && tuneSource)$("#tune-fields").disabled=false;}
 };
+// The peer file stays in the browser. Never include a key, fingerprint or IP.
+const wireFields = {port:"پورت",block:"رمزنگاری",dshard:"FEC داده",pshard:"FEC افزونه",mode:"حالت",mtu:"MTU",conn:"اتصال‌ها"};
+function validWire(record){
+  return record?.format==="paqet-comparison-v1" && ["client","server"].includes(record.role)
+    && typeof record.demo==="boolean" && Object.keys(record).length===10
+    && ["normal","fast","fast2","fast3","manual",""].includes(record.mode)
+    && ["aes","aes-128","aes-128-gcm","aes-192","salsa20","blowfish","twofish","cast5","3des","tea","xtea","xor","sm4","none","null"].includes(record.block)
+    && record.port>0 && ["port","mtu","dshard","pshard","conn"].every(k=>Number.isInteger(record[k])&&record[k]>=0&&record[k]<=65535);
+}
+async function wireRecord(name){
+  const row=await api("tunnels/"+name+"/tune");
+  const record={format:"paqet-comparison-v1",role:row.role,demo:!!latestOverview.demo,
+    port:Number(row.endpoint.split(":").at(-1)),block:row.block,
+    dshard:row.advanced.dshard??0,pshard:row.advanced.pshard??0,
+    mode:row.mode,mtu:Number(row.mtu),conn:Number(row.conn)};
+  if(!validWire(record))throw Error("پارامترهای فایل محلی برای مقایسه معتبر نیستند.");
+  return record;
+}
+$("#wire-export").onclick=async()=>{
+  const name=selected;
+  try{
+    const record=await wireRecord(name);
+    if(name===selected)downloadJson("paqet-comparison-"+record.role+".json",record);
+  }catch(e){if(name===selected)$("#wire-result").textContent=e.message;}
+};
+$("#wire-import").onchange=async e=>{
+  const name=selected, input=e.target, file=input.files[0];
+  const output=$("#wire-result");
+  output.textContent="";
+  if(!file)return;
+  try{
+    const peer=await jsonFile(input);
+    if(!validWire(peer))throw Error("فایل مقایسهٔ معتبر انتخاب کنید.");
+    const local=await wireRecord(name);
+    if(name!==selected || file!==input.files[0])return;
+    if(local.role===peer.role||local.demo!==peer.demo)throw Error("یک سمت باید سرور و سمت دیگر کلاینت باشد. فایل واقعی و نمایشی قابل ترکیب نیستند.");
+    const mismatch=Object.keys(wireFields).filter(k=>local[k]!==peer[k]);
+    const describe=k=>wireFields[k]+" ("+(local[k]||"پیش‌فرض")+" / "+(peer[k]||"پیش‌فرض")+")";
+    output.textContent=mismatch.length?"اختلاف‌ محلی / مقابل · "+mismatch.map(describe).join("، ")+
+      (mismatch.some(k=>["block","dshard","pshard","port"].includes(k))?" · پورت، رمزنگاری و FEC را بررسی کنید.":" · تفاوت تنظیمات کارایی لزوماً خطا نیست.")
+      :"هفت پارامتر عمومی یکسان‌اند. برای بررسی اتصال، آزمون پاسخ هسته را اجرا کنید.";
+  }catch(error){if(name===selected&&file===input.files[0])output.textContent=error.message;}
+};
 let stabilityReport;
 const stabilityPreset = $("#stability-preset");
 const stabilityHints = {
@@ -1168,6 +1214,9 @@ $("#stability-apply").onclick = async () => {
 
 function openDetails(name) {
   selected = name;
+  $("#wire-check").open=false;
+  $("#wire-result").textContent="";
+  $("#wire-import").value="";
   clearStability();
   $("#route-result").textContent = "";
   $("#core-probe-result").textContent = "";

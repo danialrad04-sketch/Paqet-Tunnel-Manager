@@ -122,8 +122,18 @@ class NodeHandler(BaseHTTPRequestHandler):
         operation = data["operation"]
         if operation == "health":
             rows = panel.manager.inventory()
+            watches = panel.watch.view() if hasattr(panel, "watch") else {}
+
+            def status(row):
+                name = row["name"]
+                watch = watches.get(name, {})
+                result = {"name": name, "state": row["state"]}
+                if watch.get("alert") in ("weak", "down"):
+                    result["path"] = watch["alert"]
+                return result
+
             return {
-                "tunnels": [{k: row[k] for k in ("name", "state")} for row in rows],
+                "tunnels": [status(row) for row in rows],
                 **(
                     dns.call("store_status")
                     if self.server.scope == "sales"

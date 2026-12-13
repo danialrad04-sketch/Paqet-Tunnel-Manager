@@ -54,7 +54,7 @@ func (r *route) busy(delta int) { r.mu.Lock(); r.load += delta; r.mu.Unlock() }
 func (r *route) snapshot() any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return map[string]any{"port": r.path.Port, "ms": r.rtt.Milliseconds(), "bps": int64(r.speed), "replay": r.replayed, "failures": r.failures, "warm": len(r.standby) > 0, "load": r.load, "cooling": time.Since(r.failed) < 20*time.Second}
+	return map[string]any{"port": r.path.Port, "ms": r.rtt.Milliseconds(), "jitter_ms": r.jitter.Milliseconds(), "bps": int64(r.speed), "replay": r.replayed, "failures": r.failures, "warm": len(r.standby) > 0, "load": r.load, "cooling": time.Since(r.failed) < 20*time.Second}
 }
 
 // Snapshot scores once per decision. A recovering route receives a gradual
@@ -68,7 +68,7 @@ func (n *Node) choose(previous *route) *route {
 	turn := n.serial.Add(1)
 	for _, r := range n.routes {
 		r.mu.Lock()
-		cost := (1 + float64(r.replayed)/float64(1+r.acknowledged)) * (1 + float64(r.load)) * (1 + r.rtt.Seconds()) / (1 + r.speed/1e6)
+		cost := (1 + float64(r.replayed)/float64(1+r.acknowledged)) * (1 + float64(r.load)) * (1 + r.rtt.Seconds() + 2*r.jitter.Seconds()) / (1 + r.speed/1e6)
 		if elapsed := time.Since(r.failed); elapsed < 20*time.Second {
 			cost += 10000
 		} else if elapsed < 80*time.Second && int(turn%60) > int(elapsed.Seconds())-20 {
@@ -121,28 +121,60 @@ func (n *Node) connect(ctx context.Context, r *route) (net.Conn, error) {
 	r.sample(time.Since(start), 0)
 	return t, nil
 }
+
+// Standby retries have a separate budget from live stream recovery.
+func standbyDelay(failures int) time.Duration {
+	base := min(24, 3<<min(3, max(0, failures-1)))
+	return time.Duration(base)*time.Second + time.Duration(rand.Intn(1000))*time.Millisecond
+}
+
+func standbyWait(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (n *Node) warm(ctx context.Context, r *route) {
+	failures := 0
 	for ctx.Err() == nil {
 		p := n.policy.Load()
 		if p.Drain || !p.Warm && n.c.Expires < time.Now().Unix() {
-			time.Sleep(time.Second)
+			standbyWait(ctx, time.Second)
 			continue
 		}
-		c, e := n.connect(ctx, r)
-		if e != nil {
+		c, err := n.connect(ctx, r)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			r.bad()
-			time.Sleep(3*time.Second + time.Duration(rand.Intn(1000))*time.Millisecond)
+			failures++
+			standbyWait(ctx, standbyDelay(failures))
 			continue
 		}
+		failures = 0
 		n.paired.Store(true)
-		if !p.Warm {
+		if !n.policy.Load().Warm {
 			c.Close()
-			time.Sleep(30 * time.Second)
+			standbyWait(ctx, 30*time.Second)
 			continue
 		}
-		r.standby <- c
-		for i := 0; i < 80 && len(r.standby) > 0 && ctx.Err() == nil; i++ {
-			time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			c.Close()
+			return
+		case r.standby <- c:
+		}
+		for i := 0; i < 80 && len(r.standby) > 0; i++ {
+			policy := n.policy.Load()
+			if policy.Drain || !policy.Warm || !standbyWait(ctx, 250*time.Millisecond) {
+				break
+			}
 		}
 		select {
 		case stale := <-r.standby:

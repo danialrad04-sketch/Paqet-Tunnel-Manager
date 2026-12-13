@@ -1093,8 +1093,9 @@ def sample_nodes(db, config, rpc):
         try:
             result = rpc(config, item, "health")
             tunnels = result["tunnels"]
+            labels = {"weak": " · افت کیفیت KCP", "down": " · هسته بی‌پاسخ"}
             summary = (
-                "، ".join(f"{r['name']} {r['state']}" for r in tunnels)[:1500]
+                "، ".join(f"{r['name']} {r['state']}" + labels.get(r.get("path"), "") for r in tunnels)[:1500]
                 or "بدون تونل"
             )
             return item, summary, result["slots"]

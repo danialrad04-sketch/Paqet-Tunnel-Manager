@@ -28,7 +28,7 @@ STATIC_FILES = {
     "/dns-check.py": ("dns-check.py", "text/plain; charset=utf-8"),
     **{
         f"/{name}.js": (f"{name}.js", "text/javascript; charset=utf-8")
-        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks", "workspace", "comparison", "continuity")
+        for name in ("app", "ui", "relays", "updates", "gaming-dns", "game-vpn", "xray", "service-checks", "workspace", "comparison", "continuity", "path-watch")
     },
 }
 FONTS = {f"/fonts/{name}.woff2" for name in ("vazirmatn", "jetbrains-mono")}
@@ -361,11 +361,17 @@ class Panel(BaseHTTPRequestHandler):
                 raise Problem("عملیات به‌روزرسانی معتبر نیست.")
         self.answer(202, updates.view())
 
+    def watch_change(self, _host):
+        data = self.payload()
+        self.answer(200, self.server.watch.change(data.get("name"), data))
+
     def overview(self, _host):
         self.answer(
             200,
             {
                 **self.manager.health(),
+                "watches": self.server.watch.view() if hasattr(self.server, "watch") else {},
+                "jobs": self.server.jobs.recent(),
                 "checks": self.server.service_checks.overview_counts(),
                 "quic": bool(self.server.relay.quic) or self.manager.demo,
             },
@@ -621,6 +627,8 @@ class Panel(BaseHTTPRequestHandler):
             self.error(404, "تونل پیدا نشد.")
             return
         match method, operation:
+            case "GET", "watch-report":
+                self.answer(200, self.server.watch.report(name))
             case "GET", "config":
                 self.answer(200, manager.full_config(name))
             case "GET", "tune":
@@ -665,6 +673,7 @@ class Panel(BaseHTTPRequestHandler):
 
 
 API_ROUTES = {
+    ("POST", "/api/path-watch"): Panel.watch_change,
     ("POST", "/api/logout"): Panel.logout,
     ("GET", "/api/service-checks"): Panel.service_checks,
     ("POST", "/api/service-checks"): Panel.change_service_checks,
@@ -693,6 +702,7 @@ API_ROUTES = {
     ("POST", "/api/tunnels"): Panel.create_tunnel,
 }
 DIRECT_TUNNEL_OPERATIONS = {
+    "watch-report",
     "config",
     "forwards",
     "pair",

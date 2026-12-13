@@ -833,6 +833,7 @@ def main():
     from gaming_dns import GamingDNS
     from panel_http import Panel, PanelServer, Sessions, trusted_proxy_origin
     from service_checks import ServiceChecks
+    from path_watch import PathWatch
     from relay import Relay
     from updates import Updates
     from telegram_node import start_node
@@ -862,6 +863,7 @@ def main():
         server.service_checks = ServiceChecks(STATE / "service-checks.json", options.demo)
         port = server.server_port
         server.manager = Manager(options.demo, port)
+        server.watch = PathWatch(STATE / "path-watch.json", server.manager, server.writes)
         server.relay = Relay(STATE, options.demo, port)
         server.game_vpn = GameVPN(STATE, server.manager)
         server.xray_service = XrayService(STATE, server.manager)
@@ -877,11 +879,15 @@ def main():
 
         previous_handler = signal.signal(signal.SIGTERM, terminate)
         server.service_checks.start_monitor()
+        server.watch.thread.start()
         try:
             print(f"Listening on {bind}:{port}", flush=True)
             server.serve_forever()
         finally:
             signal.signal(signal.SIGTERM, previous_handler)
+            server.watch.stop.set()
+            server.watch.wake.set()
+            server.watch.thread.join(timeout=3)
             server.service_checks.stop_monitor()
             if bot_node:
                 bot_node.shutdown()

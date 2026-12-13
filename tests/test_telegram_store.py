@@ -120,6 +120,17 @@ class NodeTest(unittest.TestCase):
         )
         return status, json.loads(body) if status == 200 else None
 
+    def test_node_exposes_only_confirmed_path_alert(self):
+        self.panel.manager.inventory = lambda: [{"name": "edge", "state": "active"}]
+        self.panel.watch = SimpleNamespace(
+            view=lambda: {"edge": {"alert": "down", "history": ["private"]}}
+        )
+        status, data = self.rpc("health")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            data["tunnels"], [{"name": "edge", "state": "active", "path": "down"}]
+        )
+
     def test_scoped_delivery_retry_live_usage_and_revoke(self):
         order = secrets.token_hex(16)
         data = {"order": order, "days": 30, "quota_bytes": 100}

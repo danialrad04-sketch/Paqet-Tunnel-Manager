@@ -119,6 +119,42 @@
           <button type="button" class="card metric bad"><div class="metric-head"><span>ناموفق</span><span class="metric-icon" data-icon="alert"></span></div><strong id="failed">—</strong><small class="muted">نیاز به بررسی گزارش</small></button>
         </div>
 
+        <section class="card path-board" id="path-board" aria-labelledby="path-title">
+          <div class="card-head">
+            <div><h2 id="path-title">کیفیت ارتباط با همتا</h2><p class="muted" id="path-caption"></p></div>
+            <select class="select" dir="ltr" id="path-picker" aria-label="انتخاب کلاینت برای پایش"></select>
+          </div>
+          <div id="path-snapshot">
+            <div class="path-indicator"><span class="badge neutral" id="path-state" role="status"></span>
+              <strong id="path-grade" dir="ltr">—</strong><small>امتیاز اتصال از ۱۰۰</small></div>
+            <dl class="path-facts">
+              <div><dt>میانهٔ تأخیر</dt><dd id="path-ms" dir="ltr"></dd></div>
+              <div><dt>نوسان تأخیر</dt><dd id="path-jitter" dir="ltr"></dd></div>
+              <div><dt>بی‌پاسخ در ۱۰ نوبت اخیر</dt><dd id="path-loss" dir="ltr"></dd></div>
+            </dl>
+          </div>
+          <div id="path-trend" hidden>
+            <div class="path-bands" dir="ltr" id="path-bands" aria-label="تاریخچهٔ امتیاز از قدیمی به جدید"></div>
+            <div class="path-legend muted"><span id="path-span"></span><span id="path-time"></span></div>
+          </div>
+          <p id="path-advice"></p>
+          <div class="path-tools">
+            <button type="button" class="btn primary sm" id="path-toggle">شروع پایش</button>
+            <button type="button" class="btn outline sm" id="path-export">دریافت گزارش</button>
+            <button type="button" class="btn outline sm" id="path-detail">مدیریت تونل</button>
+            <label id="path-repair"><input type="checkbox" id="path-auto"> بازیابی خودکار</label>
+          </div>
+          <p id="path-error" role="alert" hidden></p>
+          <details id="path-events"><summary>سوابق اختلال و بازیابی</summary><ul id="path-event-list"></ul></details>
+          <details><summary>روش سنجش و محدودیت‌ها</summary>
+            <p class="muted">هر دقیقه ۵ درخواست مستقل KCP به همتا فرستاده می‌شود. نتیجه، دسترسی به برنامهٔ مقصد یا سلامت تمام اتصال‌های کاربران را تضمین نمی‌کند. برای هر پاسخ از دست رفته ۲۰ امتیاز کم می‌شود. نوسان و تأخیر بالای ۱۰۰ میلی‌ثانیه هر کدام تا ۲۰ امتیاز هزینه دارند. بعد از دو نوبت بی‌پاسخ یا خرابی سرویس، یک اختلال ثبت می‌شود. ذخیرهٔ تاریخچه محدود به ۱۸۰ نمونه و ۳۲ اختلال برای هر کلاینت است.</p>
+          </details>
+        </section>
+        <details id="recent-operations" class="card path-board" hidden>
+          <summary id="recent-title">عملیات اخیر تونل‌ها</summary>
+          <ul id="recent-list"></ul>
+          <p class="muted">حداکثر ۱۰ فرمان اخیر در ۱۵ دقیقهٔ گذشته، تا پیش از راه‌اندازی دوبارهٔ پنل</p>
+        </details>
         <section class="card triage" aria-labelledby="triage-title">
           <div class="card-head"><div><h2 id="triage-title">وضعیت دسترسی</h2><p id="triage-note" class="muted"></p></div>
           <button type="button" class="btn outline sm" data-page-link="service-checks">گزارش مسیرها</button></div>
@@ -1076,6 +1112,13 @@
       <div class="workspace-view" id="detail-configuration" data-section-view="configuration" hidden>
         <div class="inventory-actions"><button class="btn outline" id="edit-config"><span data-icon="code"></span>ویرایش کامل YAML</button><button class="btn outline" id="edit-forward"><span data-icon="arrow-right"></span>ویرایش انتقال پورت</button><button class="btn outline" id="export-peer"><span data-icon="download"></span>دریافت فایل اتصال کلاینت</button></div>
         <section id="detail-forwards" hidden><h3>انتقال پورت</h3><ul id="forward-list" dir="ltr"></ul></section>
+        <details id="wire-check" class="advanced" hidden>
+          <summary>مقایسهٔ تنظیمات دو سر تونل</summary>
+          <p class="muted">از یک سمت فایل مقایسه بگیرید و روی سمت دیگر انتخاب کنید. این فایل فقط پارامترهای عمومی را دارد. کلید و نشانی سرور مقایسه نمی‌شوند. فایل اتصال محرمانه را اینجا وارد نکنید.</p>
+          <button type="button" class="btn outline sm" id="wire-export">دریافت فایل مقایسه</button>
+          <label class="field">فایل مقایسهٔ سمت مقابل<input type="file" id="wire-import" accept=".json,application/json"></label>
+          <p role="status" id="wire-result"></p>
+        </details>
         <details id="tuning" class="advanced">
           <summary><span data-icon="sliders"></span>ویرایش تنظیمات KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary>
           <div class="tool-row"><bdi id="tune-source"></bdi><button id="tune-read" type="button" class="btn outline sm">بازخوانی از سرور</button></div>
