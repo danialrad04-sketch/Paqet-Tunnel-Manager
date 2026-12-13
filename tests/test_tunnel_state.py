@@ -57,6 +57,41 @@ class TunnelStateTest(unittest.TestCase):
         )
         return manager
 
+    def test_tune_uses_unit_filename_and_rejects_external_edits(self):
+        self.config = self.root / "custom.yml"
+        self.config.write_bytes(OLD.encode())
+        manager = self.manager()
+        with patch.multiple("panel", CONFIG=self.root, STATE=self.root, systemctl=self.systemctl):
+            current = manager.tuning(NAME)
+            self.assertEqual(current["file"], "custom.yml")
+            self.assertNotIn("secret-key", str(current))
+            saved = manager.tune(NAME, {"revision": current["revision"], "mtu": 1250})
+            self.assertTrue(saved["applied"])
+            self.assertIn("secret-key", self.config.read_text())
+            self.assertEqual(manager.tuning(NAME)["mtu"], "1250")
+            self.systemctl.assert_any_call("restart", "paqet-tunnel-a.service")
+            self.systemctl.assert_any_call("is-active", "--quiet", "paqet-tunnel-a.service")
+            current = manager.tuning(NAME)
+            self.config.write_bytes(NEW.encode())
+            with self.assertRaisesRegex(Problem, "تغییر کرده"):
+                manager.tune(NAME, {"revision": current["revision"], "level": "info"})
+            self.assertEqual(self.config.read_bytes(), NEW.encode())
+
+    def test_restart_checks_service_and_empty_journal_falls_back_to_status(self):
+        manager = self.manager()
+        self.systemctl.side_effect = [Mock(), Problem("inactive")]
+        with patch.multiple("panel", CONFIG=self.root, systemctl=self.systemctl), patch.object(
+            manager, "failure_detail", return_value="inactive"
+        ):
+            with self.assertRaisesRegex(Problem, "inactive"):
+                manager.action(NAME, "restart")
+        self.systemctl.side_effect = None
+        with patch("panel.systemctl", self.systemctl), patch("panel.run") as journal:
+            journal.return_value = Mock(stdout="", stderr="", returncode=0)
+            self.assertEqual(manager.log_report(NAME)["source"], "status")
+            journal.side_effect = subprocess.TimeoutExpired("journalctl", 12)
+            self.assertIn("active", manager.log_report(NAME)["logs"])
+
     def test_edit_and_restore_preserve_line_endings_and_private_config_mode(self):
         self.config.write_bytes(OLD.encode())
         manager = self.manager()

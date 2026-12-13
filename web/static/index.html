@@ -1015,7 +1015,7 @@
         </details>
         <details class="advanced"><summary>تنظیمات انتقال و گزارش</summary><div class="form-grid">
           <label class="field">رمزنگاری KCP<select name="block"><option value="">پیش‌فرض یا فایل اتصال</option><option>aes</option><option>aes-128-gcm</option><option>aes-128</option><option>aes-192</option><option>salsa20</option><option>blowfish</option><option>twofish</option><option>cast5</option><option>3des</option><option>tea</option><option>xtea</option><option>xor</option><option>sm4</option><option>none</option><option>null</option></select></label>
-          <label class="field">سطح گزارش<select name="level"><option>error</option><option>info</option><option>warn</option><option>debug</option><option>fatal</option><option>none</option></select></label>
+          <label class="field">سطح گزارش<select name="level"><option>info</option><option>error</option><option>warn</option><option>debug</option><option>fatal</option><option>none</option></select></label>
           <label class="field">بافر TCP (بایت)<input name="tcpbuf" type="number" min="0" max="2147483647"></label>
           <label class="field">بافر UDP (بایت)<input name="udpbuf" type="number" min="0" max="2147483647"></label>
         </div></details>
@@ -1058,9 +1058,12 @@
       <nav class="workspace-tabs" data-section-nav aria-label="بخش‌های جزئیات تونل">
         <button type="button" class="btn" data-section-tab="summary" aria-controls="detail-summary" aria-current="page">وضعیت</button>
         <button type="button" class="btn" data-section-tab="configuration" aria-controls="detail-configuration">پیکربندی</button>
-        <button type="button" class="btn" data-section-tab="checks" aria-controls="detail-checks">آزمون و گزارش</button>
+        <button type="button" class="btn" data-section-tab="checks" aria-controls="detail-checks">آزمون‌ها</button>
+        <button type="button" class="btn" data-section-tab="journal" aria-controls="detail-journal">لاگ زنده</button>
         <button type="button" class="btn" data-section-tab="maintenance" aria-controls="detail-maintenance">نگهداری</button>
       </nav>
+      <p class="tunnel-receipt" id="tunnel-receipt" role="status" hidden></p>
+      <p id="detail-error" class="error banner" role="alert" hidden></p>
       <div class="workspace-view" id="detail-summary" data-section-view="summary">
         <div class="service-actions">
           <button class="btn outline sm" data-action="start"><span data-icon="play"></span>شروع</button>
@@ -1075,12 +1078,19 @@
         <section id="detail-forwards" hidden><h3>انتقال پورت</h3><ul id="forward-list" dir="ltr"></ul></section>
         <details id="tuning" class="advanced">
           <summary><span data-icon="sliders"></span>ویرایش تنظیمات KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary>
+          <div class="tool-row"><bdi id="tune-source"></bdi><button id="tune-read" type="button" class="btn outline sm">بازخوانی از سرور</button></div>
           <form id="tune-form">
+           <fieldset id="tune-fields" disabled>
             <div class="form-grid three">
               <label class="field">حالت KCP<select name="mode" class="select"><option value="">حفظ حالت فعلی</option><option>normal</option><option>fast</option><option>fast2</option><option>fast3</option><option>manual</option></select></label>
               <label class="field">MTU<input name="mtu" dir="ltr" type="number" min="50" max="1500" required></label>
               <label class="field">تعداد اتصال<input name="conn" dir="ltr" type="number" min="1" max="256" required></label>
             </div>
+            <div class="form-grid">
+              <label class="field" id="tune-remote">مقصد کلاینت (IP:port)<input name="remote" dir="ltr" required></label>
+              <label class="field">رمزنگاری دو سمت<select name="block" dir="ltr"><option value="">حفظ مقدار فایل</option><option>aes</option><option>aes-128</option><option>aes-128-gcm</option><option>aes-192</option><option>twofish</option><option>salsa20</option><option>sm4</option></select></label>
+            </div>
+            <p class="muted" id="tune-hint"></p>
             <details class="advanced"><summary>بافر شبکه و سطح گزارش</summary><div class="form-grid">
               <label class="field">بافر PCAP (بایت)<input name="sockbuf" type="number" min="0" max="104857600" placeholder="پیش‌فرض هسته"></label>
               <p class="muted hint wide">در هستهٔ رسمی alpha.21 اندازهٔ بافر دریافت را با PCAP تنظیم کنید. فیلدهای tcpbuf و udpbuf برای نسخه‌های سازگاری هستند که این گزینه‌ها را می‌خوانند.</p>
@@ -1088,9 +1098,11 @@
               <label class="field">بافر UDP (بایت)<input name="udpbuf" type="number" min="0" max="2147483647" placeholder="پیش‌فرض هسته"></label>
               <label class="field">سطح گزارش<select name="level"><option value="">پیش‌فرض هسته</option><option>none</option><option>debug</option><option>info</option><option>warn</option><option>error</option><option>fatal</option></select></label>
             </div></details>
-            <details class="advanced"><summary>پارامترهای دستی KCP، بافر و FEC<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid" id="advanced-kcp"></div></details>
-            <p class="muted hint">اعمال تنظیمات، سرویس فعال را راه‌اندازی مجدد می‌کند.</p>
+            <details class="advanced"><summary>پنجره‌ها، FEC و زمان‌بندی KCP<span class="summary-chevron" data-icon="chevron-down"></span></summary><div class="form-grid" id="advanced-kcp"></div></details>
+            <p class="muted hint">تغییر رمزنگاری یا FEC را با سمت مقابل هماهنگ کنید. ذخیره، تونل فعال را دوباره راه‌اندازی می‌کند. سرویس متوقف خاموش می‌ماند.</p>
+            <p id="tune-changes" class="tunnel-receipt" hidden></p>
             <button class="btn primary sm" type="submit"><span data-icon="check"></span>ذخیرهٔ تنظیمات</button>
+           </fieldset>
           </form>
         </details>
       </div>
@@ -1134,8 +1146,20 @@
           <p id="capture-status" role="status"></p>
           <p id="capture-markers" class="muted" hidden></p>
         </section>
-        <div id="log-head" class="forward-head"><h3>گزارش سرویس</h3><button id="reload-logs" class="btn ghost sm"><span data-icon="refresh"></span>تازه‌سازی</button></div>
-        <pre id="logs" class="terminal" dir="ltr"></pre>
+      </div>
+      <div class="workspace-view" id="detail-journal" data-section-view="journal" hidden>
+        <div id="log-head" class="forward-head"><h3>گزارش سرویس</h3><button id="reload-logs" class="btn outline sm"><span data-icon="refresh"></span>تازه‌سازی</button></div>
+        <div class="log-tools">
+          <label class="field">جست‌وجو در لاگ<input type="search" dir="auto" id="log-search" placeholder="مثلاً timeout"></label>
+          <label class="field">نمایش<select id="log-filter"><option value="all">همهٔ رویدادها</option><option value="error">خطا و هشدار</option><option value="restart">تغییر وضعیت</option></select></label>
+        </div>
+        <div class="tool-row">
+          <label class="log-live"><input type="checkbox" id="log-live" checked>به‌روز شدن هر ۵ ثانیه</label>
+          <button type="button" class="btn outline sm" id="log-info">فعال‌کردن سطح info</button>
+        </div>
+        <p id="log-status" class="muted" role="status"></p>
+        <pre id="logs" class="terminal" dir="ltr" tabindex="0" aria-label="رویدادهای اخیر تونل"></pre>
+        <p class="muted">۲۵۰ ردیف آخر سرویس. سطح گزارش فقط روی رویدادهای بعدی اثر دارد. لاگ خام ممکن است شامل نشانی و اطلاعات خصوصی باشد.</p>
       </div>
       <div class="workspace-view" id="detail-maintenance" data-section-view="maintenance" hidden>
         <div class="inventory-actions">
@@ -1155,7 +1179,6 @@
         </details>
       </div>
     </div>
-    <p id="detail-error" class="error banner" role="alert" hidden></p>
   </div>
 </dialog>
 <dialog id="forward-dialog" data-dialog-icon="arrow-right" aria-label="ویرایش انتقال پورت"><form id="forward-form"><div class="modal-head"><h2>قوانین انتقال کلاینت</h2><button type="button" class="btn ghost icon" data-close aria-label="بستن"><span data-icon="close"></span></button></div><div class="modal-body">

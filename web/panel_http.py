@@ -10,13 +10,14 @@ import secrets
 import subprocess
 import time
 from http.cookies import SimpleCookie
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from urllib.parse import urlsplit
 
 import yaml
 from host_stats import host_report
+from tunnel_jobs import ID as JOB_ID, TunnelJobs
 from panel_common import EXISTING_NAME, Problem, number, unit
 from service_checks import HOST, PEER_PATH
 
@@ -38,6 +39,7 @@ MAX_SESSIONS = 100
 LOGIN_WINDOW = 60
 MAX_LOGIN_FAILURES = 8
 TUNNEL_ROUTE = re.compile(rf"/api/tunnels/({EXISTING_NAME})/([a-z-]+)")
+JOB_OPERATIONS = {"action", "tune", "config", "forwards", "network", "stability"}
 ARCHIVE_ROUTE = re.compile(rf"/api/archives/({EXISTING_NAME})/restore")
 
 
@@ -120,7 +122,30 @@ def trusted_proxy_origin(value):
     return value
 
 
-class PanelServer(HTTPServer):
+class PanelServer(ThreadingHTTPServer):
+    request_queue_size = 32
+
+    def __init__(self, *args, **kwargs):
+        self.slots = BoundedSemaphore(32)
+        self.jobs = TunnelJobs()
+        self.writes = Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
     def get_request(self):
         connection, address = super().get_request()
         connection.settimeout(5)
@@ -207,16 +232,29 @@ class Panel(BaseHTTPRequestHandler):
             if method == "POST" and self.headers.get("Origin") != expected:
                 self.error(403, "مبدأ درخواست با نشانی پنل یکسان نیست.")
                 return
-            self.dispatch(method, path, host)
+            # Keep mutations serialized, but allow status polling while a service restarts.
+            route = TUNNEL_ROUTE.fullmatch(path)
+            if method == "POST" and not (route and route[2] in JOB_OPERATIONS):
+                with self.server.writes:
+                    self.dispatch(method, path, host)
+            else:
+                self.dispatch(method, path, host)
         except Problem as error:
             self.error(400, str(error))
         except (ValueError, RecursionError):
             self.error(400, "دادهٔ درخواست معتبر نیست.")
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except subprocess.TimeoutExpired:
+            self.error(504, "مهلت پاسخ سرویس سیستم تمام شد. وضعیت و گزارش تونل را بررسی کنید.")
         except (OSError, subprocess.SubprocessError):
             logging.exception("Panel operation failed")
             self.error(503, "ارتباط با سرویس سیستم ناموفق بود.")
+
+        except Exception:
+            trace = secrets.token_hex(6)
+            logging.exception("Unexpected panel failure %s", trace)
+            self.error(500, "خطای داخلی پنل. شناسهٔ گزارش " + trace)
 
     def peer_request(self, method):
         service = getattr(self.server, "service_checks", None)
@@ -269,6 +307,8 @@ class Panel(BaseHTTPRequestHandler):
             self.error(401, "ابتدا وارد پنل شوید.")
             return
 
+        if method == "GET" and (job := re.fullmatch(rf"/api/tunnel-jobs/({JOB_ID})", path)):
+            return self.answer(200, self.server.jobs.get(job[1]))
         if route := API_ROUTES.get((method, path)):
             route(self, host)
             return
@@ -532,8 +572,7 @@ class Panel(BaseHTTPRequestHandler):
         logging.info("Provisioned %s", unit(tunnel["name"]))
         self.answer(201, tunnel)
 
-    def replace_forwards(self, name):
-        request = self.payload()
+    def replace_forwards(self, name, request):
         current = self.manager.full_config(name)
         config = self.manager.parse_configuration(current["yaml"])
         if config.get("role") != "client":
@@ -552,15 +591,40 @@ class Panel(BaseHTTPRequestHandler):
 
     def tunnel_request(self, method, name, operation, host):
         manager = self.manager
+        if method == "POST" and operation in JOB_OPERATIONS:
+            data = self.payload()
+            def apply():
+                if operation not in DIRECT_TUNNEL_OPERATIONS and name not in manager.names():
+                    raise Problem("تونل پیدا نشد.")
+                if operation == "action":
+                    return manager.action(name, data.get("action"))
+                if operation == "tune":
+                    return manager.tune(name, data)
+                if operation == "config":
+                    return manager.replace_config(name, data)
+                if operation == "forwards":
+                    return self.replace_forwards(name, data)
+                if operation == "network":
+                    return manager.refresh_network(name)
+                return manager.stability_profile(name, data)
+
+            if "request_id" in data:
+                key = data.pop("request_id")
+                def run_job():
+                    with self.server.writes:
+                        return apply()
+                return self.answer(202, self.server.jobs.submit(key, name, operation, data, run_job))
+            with self.server.writes:
+                result = apply()
+            return self.answer(200, result or {})
         if operation not in DIRECT_TUNNEL_OPERATIONS and name not in manager.names():
             self.error(404, "تونل پیدا نشد.")
             return
         match method, operation:
             case "GET", "config":
                 self.answer(200, manager.full_config(name))
-            case "POST", "config":
-                manager.replace_config(name, self.payload())
-                self.answer(200, {})
+            case "GET", "tune":
+                self.answer(200, manager.tuning(name))
             case _, "history":
                 changes = self.payload() if method == "POST" else None
                 self.answer(200, manager.operations.config_view(name, changes))
@@ -579,32 +643,16 @@ class Panel(BaseHTTPRequestHandler):
             case _, "capture":
                 action = self.payload().get("action", "") if method == "POST" else None
                 self.answer(200, manager.operations.diagnostic_capture(name, action))
-            case "POST", "forwards":
-                self.replace_forwards(name)
-                self.answer(200, {})
             case "GET", "pair":
                 self.answer(200, manager.operations.peer_profile(name, host))
             case "GET", "logs":
-                self.answer(200, {"logs": manager.logs(name)})
+                self.answer(200, manager.log_report(name))
             case "POST", "probe":
                 self.answer(
                     200, manager.probe_forward(name, self.payload().get("listen"))
                 )
             case "GET", "diagnose":
                 self.answer(200, manager.diagnose(name))
-            case "POST", "action":
-                action = self.payload().get("action")
-                manager.action(name, action)
-                logging.info("Service action: %s %s", action, unit(name))
-                self.answer(200, {})
-            case "POST", "tune":
-                manager.tune(name, self.payload())
-                logging.info("Updated KCP settings: %s", unit(name))
-                self.answer(200, {})
-            case "POST", "network":
-                manager.refresh_network(name)
-                logging.info("Refreshed network configuration: %s", unit(name))
-                self.answer(200, {})
             case "POST", "archive":
                 manager.archive(name, self.payload().get("confirmation"))
                 logging.info("Archived tunnel: %s", unit(name))

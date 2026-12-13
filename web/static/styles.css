@@ -1145,3 +1145,22 @@ html.quiet-motion *,html.quiet-motion *::before,html.quiet-motion *::after{anima
 .resume-release [data-icon]{color:var(--accent);display:flex}
 .resume-release svg{width:20px;height:20px}
 .resume-release .btn{margin-inline-start:auto}
+
+/* Tunnel operations and the service journal */
+#details .workspace-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px}
+#details .workspace-tabs button{font-size:13px;white-space:normal;padding-inline:3px;line-height:1.55}
+#tune-fields{border:0;min-inline-size:0;padding:0;margin:0;display:grid;gap:14px}
+#tune-fields .field,#tune-fields .form-grid,#detail-journal,.log-tools>*{min-width:0}
+#tune-source{font:13px var(--mono);overflow-wrap:anywhere}
+#tuning .tool-row{justify-content:space-between;margin-block:12px}
+#details .tunnel-receipt{padding:10px 12px;color:var(--accent);background:var(--accent-soft);border-radius:var(--radius);overflow-wrap:anywhere}
+#details #detail-error{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow-y:auto}
+.log-tools{display:grid;grid-template-columns:1.3fr 1fr;gap:10px}
+.log-live{display:flex;align-items:center;gap:8px;cursor:pointer}
+.log-live input{width:18px;height:18px;accent-color:var(--accent)}
+#logs{max-height:48vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;line-height:1.8}
+#advanced-kcp label:has(:disabled){opacity:.62}
+@media(max-width:500px){
+ #details .workspace-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #details .form-grid,.log-tools{grid-template-columns:minmax(0,1fr)}
+}

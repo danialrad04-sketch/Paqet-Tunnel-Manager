@@ -15,7 +15,7 @@ const roles = {server:"سرور", client:"کلاینت"};
 const pages = {resume:"تداوم اتصال","game-vpn":"VPN بازی", overview:"نمای کلی", tunnels:"تونل‌ها", xray:"Xray VLESS", relays:"مسیرها و پایش", "service-checks":"دسترسی کاربران", "gaming-dns":"DNS گیمینگ", host:"میزبان", servers:"سرورها و آرشیو", updates:"به‌روزرسانی پنل"};
 let tunnels = [];
 let selected;
-let loading = false;
+let loading = false, refreshPending = false;
 let sessionVersion = 0;
 let retryCount = 0;
 let refreshTimer;
@@ -106,7 +106,7 @@ $("#bulk-actions").onsubmit = async (event) => {
       if (stopQueue || $("#workspace").hidden) break;
       result.textContent = "در حال اجرا · " + digits.format(index + 1) + " / " + digits.format(names.length);
       try {
-        await api("tunnels/" + name + "/action", {action});
+        await tunnelChange(name,"action",{action});
         succeeded++;
         picked.delete(name);
       } catch (error) {
@@ -349,7 +349,9 @@ function renderPath(overview, activeCount) {
   $(".path-viz").classList.toggle("idle", activeCount === 0);
 }
 async function refresh() {
-  if (loading || $("#workspace").hidden) return;
+  if ($("#workspace").hidden) return;
+  if (loading) { refreshPending = true; return; }
+  refreshPending = false;
   const version = sessionVersion;
   clearTimeout(refreshTimer);
   loading = true;
@@ -399,7 +401,8 @@ async function refresh() {
     if (version === sessionVersion) {
       $("#refresh").disabled = false;
       loading = false;
-      scheduleRefresh();
+      if (refreshPending) void refresh();
+      else scheduleRefresh();
     }
   }
 }
@@ -462,6 +465,7 @@ document.addEventListener("click", event => {
   }
   if (root.id === "relays" && name === "routes") loadRelays();
   if (root.closest("#details") && name === "checks") loadCapture();
+  if (root.closest("#details") && name === "journal") loadLogs();
 });
 
 document.addEventListener("invalid", event => {
@@ -831,7 +835,11 @@ function renderDetails() {
   $("#detail-state").textContent = [roles[tunnel.role], states[tunnel.state] || "نامشخص",
     tunnel.enabled ? "اجرای خودکار روشن" : "اجرای خودکار خاموش"].filter(Boolean).join(" · ");
   const registered = tunnel.state !== "unregistered";
-  $(".service-actions").hidden = $("#log-head").hidden = $("#logs").hidden = !registered;
+  $(".service-actions").hidden = $("#logs").hidden = !registered;
+  $('[aria-controls="detail-journal"]').hidden=!registered;
+  $('.service-actions [data-action="start"]').hidden=tunnel.state==="active";
+  $('.service-actions [data-action="stop"]').hidden=tunnel.state==="inactive";
+  $("#tuning").hidden=!tunnel.tunable;
   $("#edit-config").hidden = !tunnel.editable;
   $("#edit-forward").hidden = $("#edit-config").hidden || tunnel.role !== "client";
   $("#config-history").hidden = !tunnel.editable;
@@ -882,18 +890,113 @@ function renderDetails() {
   $("#autostart").dataset.action = tunnel.enabled ? "disable" : "enable";
   $("#autostart").textContent = tunnel.enabled ? "خاموش کردن اجرای خودکار" : "روشن کردن اجرای خودکار";
 }
-async function loadLogs() {
-  const name = selected;
-  $("#reload-logs").disabled = true;
+let jobEpoch = 0;
+document.addEventListener("paqet-session-ended", () => {jobEpoch++;});
+function receipt(name, text) {
+  if (name !== selected || !$("#details").open) return;
+  const box = $("#tunnel-receipt");
+  box.hidden = !text;
+  box.textContent = text;
+}
+async function tunnelChange(name, operation, payload) {
+  const request_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2,"0")).join("");
+  const epoch = jobEpoch;
+  const deadline = Date.now()+300000;
+  let delay = 300, missing = 0;
+  receipt(name, "در حال ثبت درخواست…");
   try {
-    const {logs} = await api("tunnels/" + name + "/logs");
-    if (selected === name) $("#logs").textContent = logs || "گزارشی ثبت نشده است.";
-  } catch (error) {
-    if (selected === name) showError("#detail-error", error.message);
-  } finally {
-    $("#reload-logs").disabled = false;
+    let report;
+    try {
+      report = await api("tunnels/"+name+"/"+operation, {...payload, request_id});
+    } catch (error) {
+      if (!error.offline) throw error;
+    }
+    while (epoch===jobEpoch && Date.now()<deadline) {
+      if (report?.status==="error") throw new Error(report.error);
+      if (report?.status==="done") {
+        const result = report.result;
+        const message = result.changed===false ? "تغییری برای ذخیره وجود نداشت." :
+          result.applied===false ? "فایل ذخیره شد. برای اجرا، سرویس را شروع کنید." :
+          result.applied ? "فایل ذخیره و فعال‌بودن سرویس پس از راه‌اندازی بررسی شد." :
+          ({start:"فعال بودن سرویس تأیید شد.", restart:"سرویس دوباره راه‌اندازی و وضعیت فعال تأیید شد.",
+            stop:"توقف سرویس تأیید شد.",enable:"اجرای خودکار فعال شد.",disable:"اجرای خودکار غیرفعال شد."})[result.action] || "عملیات انجام شد.";
+        receipt(name,message);
+        return result;
+      }
+      if (report?.status==="unknown" && ++missing>=4) break;
+      receipt(name,report?.status==="running" ? "در حال اجرای عملیات روی سرور…" :
+        "ارتباط موقتاً قطع شد. در حال پیگیری نتیجه بدون اجرای دوبارهٔ فرمان…");
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      if(epoch!==jobEpoch)break;
+      try {
+        report = await api("tunnel-jobs/"+request_id);
+        delay = Math.min(1500, delay+200);
+      } catch(error) {
+        if(!error.offline)throw error;
+        report=null;
+        delay=Math.min(5000, delay*2);
+      }
+    }
+    throw new Error("نتیجهٔ عملیات تأیید نشد. پیش از تلاش دوباره، وضعیت سرویس و فایل را بازخوانی کنید.");
+  } catch(error) {
+    receipt(name,"");
+    throw error;
   }
 }
+let journal = null, logRequest = 0;
+function renderLogs() {
+  if (!journal) return;
+  const search = $("#log-search").value.trim().toLowerCase();
+  const pattern = {error:/error|warn|fail|fatal|timeout|refused|panic/i,restart:/start|stop|restart|exited|terminated|deactivated/i}[$("#log-filter").value];
+  const lines = journal.logs.split("\n").filter(line=>line.trim() && (!pattern||pattern.test(line)) && line.toLowerCase().includes(search));
+  const box = $("#logs");
+  const bottom = box.scrollHeight-box.scrollTop-box.clientHeight<32;
+  const message = lines.join("\n") || (journal.logs.trim() ? "نتیجه‌ای با این فیلتر نیست." : "رویدادی برای نمایش موجود نیست.");
+  if (box.textContent!==message) {
+    box.textContent=message;
+    if(bottom)box.scrollTop=box.scrollHeight;
+  }
+  const current = tunnels.find(row=>row.name===selected);
+  $("#log-info").hidden=!current?.tunable || ["info","debug"].includes(current.level);
+  const label={journal:"journalctl",status:"systemctl status",demo:"نمایشی"}[journal.source];
+  $("#log-status").textContent=[label,"سطح "+(current?.level||"none"),digits.format(lines.length)+" ردیف",journal.time,journal.notice].filter(Boolean).join(" · ");
+}
+async function loadLogs() {
+  if (!$("#details").open || $("#detail-journal").hidden || $("#logs").hidden) return;
+  const name=selected, current=++logRequest;
+  $("#reload-logs").disabled=true;
+  try {
+    const report=await api("tunnels/"+name+"/logs");
+    if (current!==logRequest || name!==selected) return;
+    journal={...report,time:new Date().toLocaleTimeString("fa-IR")};
+    renderLogs();
+  } catch(error) {
+    if(current===logRequest) {
+      $("#log-status").textContent=error.message;
+      if(!journal)$("#logs").textContent="دریافت گزارش ناموفق بود. دوباره تلاش کنید.";
+    }
+  } finally {if(current===logRequest)$("#reload-logs").disabled=false;}
+}
+$("#log-search").oninput=renderLogs;
+$("#log-filter").onchange=renderLogs;
+$("#log-live").onchange=()=>{if($("#log-live").checked)loadLogs();};
+setInterval(()=>{
+  if(!document.hidden && $("#log-live").checked && !$("#reload-logs").disabled)loadLogs();
+},5000);
+$("#log-info").onclick=async()=>{
+  const name=selected;
+  if (!await confirmAction("سطح گزارش به info تغییر کند؟ تونل فعال دوباره راه‌اندازی می‌شود.",{ok:"فعال کردن"}))return;
+  $("#log-info").disabled=true;
+  showError("#detail-error");
+  try {
+    const current=await api("tunnels/"+name+"/tune");
+    await tunnelChange(name,"tune",{revision:current.revision,level:"info"});
+    if (selected===name) tuning.open=false;
+    await refresh();
+    await loadLogs();
+  } catch(error) {if(selected===name)showError("#detail-error",error.message);}
+  finally {$("#log-info").disabled=false;}
+};
 const tuning = $("#tuning");
 const tune = $("#tune-form");
 const kcpFields = ["nodelay","interval","resend","nocongestion","rcvwnd","sndwnd","smuxbuf","streambuf",
@@ -917,34 +1020,96 @@ function showManualKCP() {
   $("#create-advanced-kcp").querySelectorAll("input,select").forEach(field => { field.disabled = !manual; });
 }
 create.elements.mode.addEventListener("change", showManualKCP);
-tune.onsubmit = async (event) => {
-  event.preventDefault();
-  const submit = tune.querySelector("[type=submit]");
-  submit.disabled = true;
+const manualKeys = ["nodelay","interval","resend","nocongestion","wdelay","acknodelay"];
+const kcpLabels = {mtu:"MTU",mode:"حالت",conn:"اتصال‌ها",remote:"مقصد",level:"سطح گزارش",block:"رمزنگاری",
+  nodelay:"تأخیر",interval:"فاصلهٔ ارسال (ms)",resend:"ارسال مجدد",nocongestion:"غیرفعال‌سازی کنترل ازدحام",
+  rcvwnd:"پنجرهٔ دریافت",sndwnd:"پنجرهٔ ارسال",smuxbuf:"بافر SMUX",streambuf:"بافر جریان",
+  dshard:"قطعهٔ داده",pshard:"قطعهٔ افزونه",smuxkalive:"ضربان (ثانیه)",smuxktimeout:"مهلت (ثانیه)",
+  wdelay:"تأخیر نوشتن",acknodelay:"تأیید فوری"};
+const ranges = {nodelay:2,interval:5000,resend:255,nocongestion:1,rcvwnd:32768,sndwnd:32768,
+  dshard:255,pshard:255,smuxkalive:86400,smuxktimeout:86400};
+for (const key of kcpFields) {
+  const input=tune.elements[key];
+  input.parentElement.firstChild.textContent=kcpLabels[key]+" · "+key;
+  if(ranges[key])input.max=ranges[key];
+}
+let tuneSource, originalTune, readSequence=0;
+function tuneDiff() {
+  const manual=tune.elements.mode.value==="manual";
+  for(const key of manualKeys)tune.elements[key].disabled=!manual;
+  $("#tune-hint").textContent=manual ? "در حالت manual زمان‌بندی را خودتان تعیین می‌کنید." :
+    "زمان‌بندی در این حالت با هسته است. برای ویرایش شش گزینهٔ زمان‌بندی، حالت manual را انتخاب کنید.";
+  const changes = {};
+  const labels = [];
+  if(originalTune)for(const [field,value] of new FormData(tune)){
+    if(value===originalTune[field])continue;
+    changes[field]=value;
+    labels.push((kcpLabels[field]||field)+"  "+(originalTune[field]||"پیش‌فرض")+" ← "+(value||"پیش‌فرض"));
+  }
+  $("#tune-changes").textContent=labels.join("  ·  ");
+  $("#tune-changes").hidden=!labels.length;
+  return changes;
+}
+async function readTuning() {
+  const name=selected, seq=++readSequence;
+  tuneSource=originalTune=null;
+  $("#tune-fields").disabled=true;
+  $("#tune-source").textContent="خواندن تنظیمات سرور…";
   showError("#detail-error");
   try {
-    await api("tunnels/" + selected + "/tune", Object.fromEntries(new FormData(tune)));
-    tuning.open = false;
-    toast("تنظیمات ذخیره شد.");
-    await refresh();
-    if ($("#details").open) await loadLogs();
-  } catch (error) {
-    showError("#detail-error", error.message);
-  } finally {
-    submit.disabled = false;
+    const row=await api("tunnels/"+name+"/tune");
+    if(seq!==readSequence || name!==selected || !tuning.open)return;
+    tune.reset();
+    tuneSource=row;
+    $("#tune-source").textContent=row.file;
+    const elements=tune.elements;
+    elements.mode.value=row.mode||"fast";
+    elements.mtu.value=Number(row.mtu)||1350;
+    elements.conn.value=Number(row.conn)||1;
+    elements.remote.disabled=$("#tune-remote").hidden=row.role!=="client";
+    elements.remote.value=row.endpoint;
+    elements.block.options[0].textContent="حفظ "+row.block;
+    elements.level.value=row.level;
+    for(const key of ["tcpbuf","udpbuf","sockbuf"])elements[key].value=row.buffers[key]??"";
+    for(const key of kcpFields)elements[key].value=row.advanced[key]??"";
+    $("#tune-fields").disabled=false;
+    for(const key of manualKeys)elements[key].disabled=false;
+    originalTune=Object.fromEntries(new FormData(tune));
+    tuneDiff();
+  }catch(error){
+    if(seq===readSequence) {
+      $("#tune-source").textContent="خواندن فایل ناموفق بود";
+      showError("#detail-error",error.message);
+    }
   }
+}
+tune.oninput=tuneDiff;
+tune.elements.mode.onchange=()=>{
+  if(tune.elements.mode.value==="manual" && tuneSource){
+    const mode=tuneSource.mode||"fast", low=["fast2","fast3"].includes(mode);
+    const defaults=[low?1:0,({normal:40,fast:30,fast2:20,fast3:10})[mode]||30,2,1,!low,low];
+    manualKeys.forEach((key,i)=>{if(!tune.elements[key].value)tune.elements[key].value=String(defaults[i]);});
+  }
+  tuneDiff();
 };
-tuning.addEventListener("toggle", () => {
-  if (!tuning.open) return;
-  const tunnel = tunnels.find((entry) => entry.name === selected);
-  if (!tunnel) return;
-  tune.reset();
-  tune.elements.mtu.value = tunnel.mtu || "1350";
-  for (const field of ["tcpbuf","udpbuf","sockbuf"]) tune.elements[field].value = tunnel.buffers?.[field] ?? "";
-  tune.elements.level.value = tunnel.level || "";
-  tune.elements.conn.value = tunnel.conn || "1";
-  for (const key of kcpFields) tune.elements[key].value = tunnel.advanced?.[key] ?? "";
-});
+$("#tune-read").onclick=readTuning;
+tuning.addEventListener("toggle",()=>{if(tuning.open)readTuning();else readSequence++;});
+tune.onsubmit=async event=>{
+  event.preventDefault();
+  if(!tuneSource)return;
+  const name=selected, changes=tuneDiff(), revision=tuneSource.revision;
+  if(!Object.keys(changes).length){receipt(name,"تغییری برای ذخیره وجود ندارد.");return;}
+  if(["block","dshard","pshard","remote"].some(key=>key in changes) &&
+      !await confirmAction("تغییر مقصد، رمزنگاری یا FEC ممکن است ارتباط را قطع کند. هماهنگی دو سمت را بررسی کرده‌اید؟",{ok:"اعمال تغییرات"}))return;
+  $("#tune-fields").disabled=$("#tune-read").disabled=true;
+  showError("#detail-error");
+  try {
+    await tunnelChange(name,"tune",{...changes,revision});
+    if(name===selected)tuning.open=false;
+    await refresh();
+  }catch(error){if(selected===name)showError("#detail-error",error.message);}
+  finally{$("#tune-read").disabled=false;if(name===selected && tuneSource)$("#tune-fields").disabled=false;}
+};
 let stabilityReport;
 const stabilityPreset = $("#stability-preset");
 const stabilityHints = {
@@ -990,7 +1155,7 @@ $("#stability-apply").onclick = async () => {
   if (!agreed || !report || selected !== name) return;
   button.disabled = true;
   try {
-    await api("tunnels/" + name + "/stability", {revision:report.revision, preset:report.preset, profile:report.profile});
+    await tunnelChange(name,"stability",{revision:report.revision,preset:report.preset,profile:report.profile});
     if (name === selected) {
       clearStability();
       $("#stability-result").textContent = "پروفایل ذخیره شد. آزمون KCP را دوباره اجرا کن.";
@@ -1014,9 +1179,16 @@ function openDetails(name) {
   tuning.hidden = !tunnels.find((tunnel) => tunnel.name === name)?.tunable;
   renderDetails();
   showError("#detail-error");
-  $("#logs").textContent = "در حال دریافت گزارش…";
+  logRequest++;
+  journal=null;
+  $("#reload-logs").disabled=false;
+  $("#log-info").hidden=true;
+  $("#log-search").value="";
+  $("#log-filter").value="all";
+  $("#log-status").textContent="";
+  $("#tunnel-receipt").hidden=true;
+  $("#logs").textContent="در حال دریافت گزارش…";
   $("#details").showModal();
-  if (!$("#logs").hidden) loadLogs();
 }
 document.querySelectorAll(".service-actions button").forEach((button) => {
   button.onclick = async () => {
@@ -1024,7 +1196,7 @@ document.querySelectorAll(".service-actions button").forEach((button) => {
     peers.forEach((peer) => { peer.disabled = true; });
     showError("#detail-error");
     try {
-      await api("tunnels/" + selected + "/action", {action:button.dataset.action});
+      await tunnelChange(selected,"action",{action:button.dataset.action});
       toast("عملیات سرویس انجام شد.");
       await refresh();
       if ($("#details").open) await loadLogs();
@@ -1058,7 +1230,7 @@ $("#refresh-network").onclick = async () => {
   button.disabled = true;
   showError("#detail-error");
   try {
-    await api("tunnels/" + name + "/network", {});
+    await tunnelChange(name,"network",{});
     await refresh();
     toast("تنظیمات شبکه به‌روزرسانی شد.");
   } catch (error) { if (selected === name) showError("#detail-error", error.message); }
@@ -1313,7 +1485,8 @@ yamlForm.onsubmit = async (event) => {
     if (yamlRevision && data.group) {
       await api(path + "/history", {...data, action:"apply_group", revision:yamlRevision});
     } else {
-      await api(yamlRevision ? path + "/config" : "tunnels", {...data, revision:yamlRevision});
+      if(yamlRevision)await tunnelChange(data.name,"config",{...data,revision:yamlRevision});
+      else await api("tunnels",data);
     }
     $("#yaml-dialog").close();
     await refresh();
@@ -1353,7 +1526,7 @@ $("#forward-form").onsubmit = async (event) => {
   const button = event.currentTarget.querySelector("[type=submit]");
   button.disabled = true;
   try {
-    await api("tunnels/"+forwardEdit.name+"/forwards", {rules, revision:forwardEdit.revision});
+    await tunnelChange(forwardEdit.name,"forwards",{rules,revision:forwardEdit.revision});
     $("#forward-dialog").close();
     await refresh();
     toast("قوانین انتقال ذخیره شد.");

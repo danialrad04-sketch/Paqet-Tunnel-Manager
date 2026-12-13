@@ -169,7 +169,7 @@ def validate(data):
     transport = build_transport(data, role, mode)
     config = {
         "role": role,
-        "log": {"level": data.get("level") or "error"},
+        "log": {"level": data.get("level") or "info"},
         "transport": transport,
     }
     if role == "server":
@@ -280,7 +280,7 @@ def build_socks(data):
 
 def service_config_path(command):
     match = re.search(r"(?:^|\s)(?:-c|--config)(?:\s+|=)([^\s;]+)", command)
-    return Path(match.group(1)) if match else None
+    return Path(match.group(1).strip("\"'")) if match else None
 
 
 def config_role(config):
@@ -338,6 +338,7 @@ def summary(name, config, state, enabled, properties=None, source="default"):
             "udpbuf": transport.get("udpbuf"),
         },
         "level": str(mapping(config.get("log")).get("level", "")),
+        "block": str(kcp.get("block") or "aes"),
         "advanced": {
             field: kcp[field] for field in (*KCP_NUMERIC, *KCP_BOOLEAN) if field in kcp
         },
@@ -350,6 +351,6 @@ def summary(name, config, state, enabled, properties=None, source="default"):
         "since": values.get("ActiveEnterTimestamp", ""),
         "tunable": bool(kcp)
         and evidence == "explicit"
-        and source == "default"
+        and source in ("default", "alternate")
         and state != "unregistered",
     }

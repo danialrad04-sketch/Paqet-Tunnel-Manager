@@ -3,6 +3,7 @@
 import json
 import sys
 import threading
+import time
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
@@ -54,6 +55,42 @@ class PanelHTTPTest(unittest.TestCase):
             return response.status, response.headers, body
         finally:
             connection.close()
+
+    def test_tunnel_receipt_survives_lost_response_without_replaying(self):
+        manager = self.server.manager
+        manager.demo = True
+        path = "/api/tunnels/tehran-edge/"
+        before = self.request("GET", path + "tune")[2]
+        key = "a" * 32
+        job = "/api/tunnel-jobs/" + key
+        data = {"request_id": key, "revision": before["revision"], "mtu": 1251}
+        started, release = threading.Event(), threading.Event()
+        tune = manager.tune
+
+        def slow(*args):
+            started.set()
+            release.wait(5)
+            return tune(*args)
+
+        with patch.object(manager, "tune", side_effect=slow) as save:
+            try:
+                self.assertEqual(self.request("POST", path + "tune", payload=data)[0], 202)
+                self.assertTrue(started.wait(1))
+                self.assertEqual(self.request("GET", job)[2]["status"], "running")
+                self.assertEqual(self.request("GET", path + "logs")[2]["source"], "demo")
+                self.assertEqual(self.request("POST", path + "tune", payload=data)[2]["status"], "running")
+            finally:
+                release.set()
+            for _ in range(100):
+                receipt = self.request("GET", job)[2]
+                if receipt["status"] != "running":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(receipt["status"], "done", receipt)
+            self.assertEqual(self.request("POST", path + "tune", payload=data)[2], receipt)
+            self.assertEqual(self.request("POST", path + "tune", payload={**data, "mtu": 1270})[0], 400)
+            save.assert_called_once()
+        self.assertEqual(self.request("GET", path + "tune")[2]["mtu"], "1251")
 
     def test_authentication_origin_and_logout(self):
         status, _, info = self.request("GET", "/api/session")

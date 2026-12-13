@@ -28,7 +28,7 @@ def run(*args, required=True):
         text=True,
         errors="replace",
         capture_output=True,
-        timeout=12,
+        timeout=120 if len(args) > 2 and args[:2] == ("systemctl", "--no-pager") and args[2] in ("start", "restart", "stop") else 12,
         env={
             "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
             "LC_ALL": "C",

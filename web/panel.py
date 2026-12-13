@@ -44,6 +44,7 @@ from panel_common import (
 from tunnel_config import (
     DEFAULT_MTU,
     KCP_PROFILES,
+    KCP_BLOCKS,
     MIN_GUIDED_MTU,
     MODES,
     config_role,
@@ -145,6 +146,7 @@ class Manager:
             if references[config_references[name]] != 1:
                 row["archivable"] = False
                 row["config_file"] = ""
+            row["tunable"] = row["tunable"] and bool(row["config_file"])
         for path in sorted(CONFIG.glob("*.y*ml")):
             if path.suffix in (".yaml", ".yml") and re.fullmatch(EXISTING_NAME, path.stem) and path.stem not in rows and path.resolve() not in references:
                 config = self.config(path.stem, path)
@@ -412,7 +414,7 @@ WantedBy=multi-user.target
             self.demo_backups[name] = deepcopy(config)
             self.samples[name] = (new, state, enabled)
         else:
-            self.save_config(name, self.editor_path(name), current["yaml"], new, text=text)
+            return self.save_config(name, self.editor_path(name), current["yaml"], new, text=text)
 
     parse_configuration = staticmethod(parse_configuration)
 
@@ -438,24 +440,58 @@ WantedBy=multi-user.target
         else:
             lock = tunnel_write_lock(CONFIG) if CONFIG.is_dir() else nullcontext()
             with lock:
-                systemctl(action, unit(name))
+                service = unit(name)
+                try:
+                    systemctl(action, service)
+                    if action in ("start", "restart"):
+                        self.services.verify_started(service)
+                    if action == "stop" and systemctl("is-active", service, required=False).stdout.strip() not in ("inactive", "failed"):
+                        raise Problem("توقف سرویس تأیید نشد.")
+                except (Problem, subprocess.TimeoutExpired) as exc:
+                    raise Problem(self.failure_detail(name, exc)) from exc
+        return {"action": action}
+
+    def tuning(self, name):
+        path, text, config = self.editable_config(name)
+        if self.demo:
+            text = self.full_config(name)["yaml"]
+        row = summary(name, config, "", False)
+        fields = ("role", "endpoint", "mode", "mtu", "conn", "block", "level", "buffers", "advanced")
+        return {**{key: row[key] for key in fields}, "revision": revision(text), "file": path.name}
+
 
     def tune(self, name, data):
-        mode = data.get("mode")
+        mode = data.get("mode", "")
         if mode not in (*MODES, "manual", ""):
             raise Problem("حالت KCP معتبر نیست.")
-        mtu = number(data.get("mtu"), 50, 1500, "MTU")
-        conn = number(data.get("conn"), 1, 256, "اتصال KCP")
         path, original, config = self.editable_config(name)
+        if self.demo:
+            original = self.full_config(name)["yaml"]
+        if "revision" in data and data["revision"] != revision(original):
+            raise Problem("فایل از زمان باز کردن فرم تغییر کرده است. مقادیر را دوباره از سرور بخوانید.")
+        config = deepcopy(config)
         transport = mapping(config.get("transport"))
         kcp = mapping(transport.get("kcp"))
         if not kcp or config.get("role") not in ("server", "client"):
             raise Problem("پارامترهای KCP این سرویس پیدا نشد.")
-        updated_kcp = {**kcp, "mtu": mtu}
+        updated_kcp = dict(kcp)
+        if "mtu" in data:
+            updated_kcp["mtu"] = number(data["mtu"], 50, 1500, "MTU")
+        if "conn" in data:
+            transport["conn"] = number(data["conn"], 1, 256, "اتصال KCP")
+        if data.get("block"):
+            if data["block"] not in KCP_BLOCKS or data["block"] in ("none", "null"):
+                raise Problem("رمزنگاری انتخاب‌شده معتبر نیست.")
+            updated_kcp["block"] = data["block"]
+        if "remote" in data:
+            if config["role"] != "client":
+                raise Problem("ویرایش مقصد فقط برای کلاینت است.")
+            endpoint(data["remote"], False)
+            config.setdefault("server", {})["addr"] = data["remote"]
         if mode:
             updated_kcp["mode"] = mode
         set_kcp_options(updated_kcp, data, remove_empty=True)
-        validate_kcp({**transport, "conn": conn, "kcp": updated_kcp})
+        validate_kcp({**transport, "kcp": updated_kcp})
         buffers = {}
         for field in ("sockbuf", "tcpbuf", "udpbuf"):
             if field in data:
@@ -468,9 +504,6 @@ WantedBy=multi-user.target
         level = data.get("level")
         if level is not None and level not in ("", "none", "debug", "info", "warn", "error", "fatal"):
             raise Problem("سطح گزارش معتبر نیست.")
-        if self.demo:
-            self.operations.remember(name, self.full_config(name)["yaml"])
-            self.demo_backups[name] = deepcopy(config)
         for field, value in buffers.items():
             settings = transport
             if field == "sockbuf":
@@ -482,23 +515,30 @@ WantedBy=multi-user.target
             else:
                 settings[field] = value
         if level:
-            config.setdefault("log", {})["level"] = level
+            if config.get("log") is None:
+                config["log"] = {}
+            config["log"]["level"] = level
         elif level == "":
             mapping(config.get("log")).pop("level", None)
-        transport.update(conn=conn, kcp=updated_kcp)
-        if not self.demo:
-            self.save_config(name, path, original, config)
+        transport["kcp"] = updated_kcp
+        if config == parse_configuration(original, allow_aliases=True):
+            return {"changed": False}
+        if self.demo:
+            self.check_configuration(name, config)
+            self.operations.remember(name, original)
+            old, state, enabled = self.samples[name]
+            self.demo_backups[name] = deepcopy(old)
+            self.samples[name] = (config, state, enabled)
+            return {"changed": True, "applied": state == "active"}
+        return self.save_config(name, path, original, config)
 
     def editable_config(self, name):
         path = CONFIG / f"{name}.yaml"
         original = None
-        row = {}
         if self.demo:
             config, _, _ = self.samples[name]
         else:
-            row = next((row for row in self.inventory() if row["name"] == name), {})
-            if not row.get("tunable") or path.is_symlink() or not path.is_file():
-                raise Problem("فایل تنظیمات این تونل قابل ویرایش نیست.")
+            path = self.editor_path(name)
             original = read_text(path)
             config = parse_configuration(original, allow_aliases=True)
         return path, original, config
@@ -532,16 +572,21 @@ WantedBy=multi-user.target
         with tunnel_write_lock(CONFIG):
             ensure_current(path, original)
             if updated == original:
-                return
+                return {"changed": False}
             self.check_configuration(name, config)
             self.operations.native_validation(config)
             self.operations.remember(name, original)
             backup = self.backup_path(name)
             backup.parent.mkdir(mode=0o700, exist_ok=True)
             point = {"updated": revision(updated), "original": original}
-            active = systemctl("is-active", unit(name), required=False).stdout.strip() == "active"
+            status = systemctl("is-active", unit(name), required=False).stdout.strip()
+            if status not in ("active", "inactive", "failed", "unknown"):
+                raise Problem("وضعیت سرویس در حال تغییر یا نامشخص است. چند ثانیه بعد دوباره تلاش کنید.")
+            active = status == "active"
             with self.services.change_config(name, path, original, updated, active=active):
+                ensure_current(path, updated)
                 atomic(backup, json.dumps(point), 0o600)
+            return {"changed": True, "applied": active}
 
     def archive_path(self, name):
         return STATE / "archives" / f"{name}.json"
@@ -751,11 +796,25 @@ WantedBy=multi-user.target
         except OSError:
             return {"status": "unreachable"}
 
-    def logs(self, name):
+    def log_report(self, name):
         if self.demo:
-            return f"[DEMO] paqet-{name}.service\n[DEMO] Journal output is simulated.\n"
-        return run("journalctl", "--no-pager", "-q", "-o", "short-iso",
-                   "-n", "120", "-u", unit(name)).stdout[-MAX_JOURNAL_CHARS:]
+            return {"source": "demo", "logs": f"[DEMO] paqet-{name}.service\n[DEMO] Journal output is simulated.\n"}
+        service = unit(name)
+        try:
+            result = run("journalctl", "--no-pager", "-q", "-o", "short-iso",
+                         "-n", "250", "-u", service, required=False)
+            lines = result.stdout.strip()
+            if not result.returncode and lines and lines != "-- No entries --":
+                return {"source": "journal", "logs": lines[-MAX_JOURNAL_CHARS:]}
+            reason = result.stderr.strip()[:400] or "رویدادی در journal موجود نیست."
+        except (OSError, subprocess.SubprocessError):
+            reason = "خواندن journalctl روی این میزبان ممکن نشد."
+        fallback = systemctl("status", "--full", "--lines=60", service, required=False)
+        return {"source": "status", "logs": fallback.stdout[-MAX_JOURNAL_CHARS:],
+                "notice": reason + " وضعیت systemd نمایش داده می‌شود."}
+
+    def logs(self, name):
+        return self.log_report(name)["logs"]
 
     def health(self):
         rows = self.inventory()

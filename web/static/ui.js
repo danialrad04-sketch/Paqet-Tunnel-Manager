@@ -147,7 +147,8 @@ let sessionGeneration = 0;
 async function api(path, body, keepLogin = true) {
   const generation = sessionGeneration;
   const controller = new AbortController();
-  const timer = path === "overview" ? setTimeout(() => controller.abort(), 12000) : null;
+  const bounded = path==="overview" || path.startsWith("tunnel-jobs/") || body?.request_id || /\/(logs|tune)$/.test(path);
+  const timer = bounded ? setTimeout(() => controller.abort(), 16000) : null;
   let response;
   try {
     response = await fetch("/api/" + path, {
@@ -160,8 +161,8 @@ async function api(path, body, keepLogin = true) {
     });
   } catch {
     clearTimeout(timer);
-    if (controller.signal.aborted) throw new Error("زمان دریافت وضعیت میزبان تمام شد.");
-    throw new Error("مرورگر به همین پنل دسترسی ندارد. نشانی پنل و وضعیت پراکسی یا اتصال SSH را بررسی کنید.");
+    throw Object.assign(new Error(controller.signal.aborted ? "زمان دریافت پاسخ از میزبان تمام شد." :
+      "مرورگر به پنل دسترسی ندارد. نشانی پنل و وضعیت پراکسی یا اتصال SSH را بررسی کنید."), {offline:true});
   }
   let data;
   try {
@@ -170,7 +171,8 @@ async function api(path, body, keepLogin = true) {
   if (generation !== sessionGeneration) throw new Error("نشست تغییر کرده است.");
   if (response.status === 401 && keepLogin) showLogin();
   if (!response.ok || data === null) {
-    throw new Error(data?.error || (response.ok ? "پاسخ API پنل معتبر نیست." : "پنل پاسخ HTTP " + response.status + " برگرداند."));
+    throw Object.assign(new Error(data?.error || (response.ok ? "پاسخ API پنل معتبر نیست." : "پنل پاسخ HTTP " + response.status + " برگرداند.")),
+      {offline:data===null || [502,503,504].includes(response.status)});
   }
   return data;
 }
