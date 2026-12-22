@@ -729,6 +729,8 @@ API_ROUTES = {
     ("GET", "/api/relays"): Panel.view_relays,
     ("POST", "/api/relays"): Panel.change_relay,
     ("POST", "/api/xray-profiles"): Panel.create_xray_profiles,
+    ("GET", "/api/xray-connector"): Panel.quick_tunnel,
+    ("POST", "/api/xray-connector"): Panel.quick_tunnel,
     ("GET", "/api/quick-tunnel"): Panel.quick_tunnel,
     ("POST", "/api/quick-tunnel"): Panel.quick_tunnel,
     ("GET", "/api/xray-service"): Panel.view_xray_service,

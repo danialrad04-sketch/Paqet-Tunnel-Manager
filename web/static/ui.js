@@ -147,7 +147,7 @@ let sessionGeneration = 0;
 async function api(path, body, keepLogin = true) {
   const generation = sessionGeneration;
   const controller = new AbortController();
-  const bounded = path==="overview" || path.startsWith("tunnel-jobs/") || body?.request_id || /\/(logs|tune)$/.test(path);
+  const bounded = ["xray-connector", "quick-tunnel", "session"].includes(path) || path==="overview" || path.startsWith("tunnel-jobs/") || body?.request_id || /\/(logs|tune)$/.test(path);
   const timer = bounded ? setTimeout(() => controller.abort(), 16000) : null;
   let response;
   try {

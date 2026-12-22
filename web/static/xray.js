@@ -286,7 +286,23 @@ async function quickTunnel(action) {
   controls.forEach(button => button.disabled = true);
   if (action === "start") state.textContent = "در حال بررسی ورودی و نصب cloudflared…";
   try {
-    const data = await api("quick-tunnel", action === "status" ? undefined : {action});
+    let data;
+    let interrupted = false;
+    try {
+      data = await api("xray-connector", action === "status" ? undefined : {action});
+    } catch (error) {
+      if (!error.offline || session !== sessionRevision) throw error;
+      // A lost POST response does not imply the server rejected the action.
+      interrupted = action !== "status";
+      try {
+        data = await api("quick-tunnel");
+      } catch (probe) {
+        if (!probe.offline || session !== sessionRevision) throw probe;
+        const login = await api("session");
+        if (!login.authenticated) throw new Error("نشست پایان یافته است. دوباره وارد پنل شوید.");
+        throw new Error("پنل پاسخ داد، اما هر دو مسیر وضعیت تونل قطع شدند. در پنجره خصوصی بدون افزونه امتحان کنید و مسیرهای /api/xray-connector و /api/quick-tunnel را در پراکسی بررسی کنید.");
+      }
+    }
     if (session !== sessionRevision) return;
     if (data.state === "installing") {
       $("#quick-result").hidden = true;
@@ -301,7 +317,10 @@ async function quickTunnel(action) {
       (data.origin ? "ورودی محلی پاسخ داد. " : "ورودی محلی در دسترس نیست. ") +
       (data.host ? "آدرس صادر شده است. اتصال را با کاربر واقعی تست کنید." :
         running ? "منتظر آدرس Cloudflare…" : "سرویس خاموش است یا اجرا نشد.");
-    if (running) quickTimer = setTimeout(() => quickTunnel("status"), data.host ? 30000 : 4000);
+    if (interrupted) {
+      state.textContent = "پاسخ فرمان دریافت نشد. " + state.textContent;
+      quickTimer = setTimeout(() => quickTunnel("status"), 3000);
+    } else if (running) quickTimer = setTimeout(() => quickTunnel("status"), data.host ? 30000 : 4000);
   } catch (error) {
     if (session === sessionRevision) {
       $("#quick-result").hidden = true;

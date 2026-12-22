@@ -127,6 +127,19 @@ class PanelHTTPTest(unittest.TestCase):
             self.request("GET", "/api/game-catalog", headers=cookie)[0], 401
         )
 
+    def test_connector_authenticated_routes(self):
+        path = "/api/xray-connector"
+        self.assertEqual(self.request("GET", path)[0], 401)
+        _, headers, _ = self.request("POST", "/api/login", payload={"token": "test-token"})
+        cookie = {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+        with patch("quick_tunnel.operate", return_value={"state": "installing"}) as op:
+            self.assertEqual(self.request("POST", path, payload={"action": "start"},
+                                          headers=cookie)[2]["state"], "installing")
+            op.assert_called_once_with("start")
+            for endpoint in (path, "/api/quick-tunnel"):
+                self.assertEqual(self.request("GET", endpoint, headers=cookie)[0], 200)
+                op.assert_called_with("status")
+
     def test_malformed_body_and_login_limit(self):
         self.assertEqual(self.request("POST", "/api/login", payload=[])[0], 400)
         for _attempt in range(8):
