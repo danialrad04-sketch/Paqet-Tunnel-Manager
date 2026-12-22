@@ -654,6 +654,34 @@
 
       <section id="xray" class="page" hidden>
         <div class="page-head"><div><h1>Xray VLESS</h1><p class="muted">راه‌اندازی گیرنده و ساخت لینک مستقیم یا عبوری از Paqet</p></div></div>
+        <article class="card">
+          <div class="card-head"><div><h2>Quick Tunnel برای پاسارگارد</h2>
+            <p class="muted">بدون دامنه شخصی • اتصال آزمایشی روی همین سرور خارج</p></div></div>
+          <div class="card-body form-grid">
+            <details class="wide"><summary>۱. افزودن ورودی محلی در هستهٔ پاسارگارد</summary>
+              <p>این شیء را به آرایه inbounds اضافه کنید، تغییر را اعمال کنید و ورودی را به گروه کاربران مجاز بدهید. هسته باید از همین میزبان در دسترس باشد.</p>
+              <textarea readonly dir="ltr" rows="9" aria-label="JSON ورودی پاسارگارد">{
+  "tag": "CF-QUICK-TUNNEL",
+  "listen": "127.0.0.1",
+  "port": 12083,
+  "protocol": "vless",
+  "settings": {"clients": [], "decryption": "none"},
+  "streamSettings": {"network": "ws", "security": "none",
+    "wsSettings": {"path": "/rayws2026"}}
+}</textarea>
+            </details>
+            <p class="wide muted">۲. شروع، ورودی محلی را از طریق Cloudflare عمومی می‌کند. پس از هر تغییر آدرس، هاست پاسارگارد را به‌روز کنید.</p>
+            <div class="inventory-actions wide" id="quick-actions">
+              <button class="btn primary" data-quick="start">نصب و شروع</button>
+              <button class="btn" data-quick="status">بررسی مجدد</button>
+              <button class="btn" data-quick="stop">توقف و غیرفعال‌سازی</button>
+            </div>
+            <p class="wide" role="status" id="quick-state"></p>
+            <label class="field wide" id="quick-result" hidden>۳. در هاست پاسارگارد برای این ورودی، Address و SNI و Host را برابر مقدار زیر بگذارید. پورت 443، TLS روشن، WS با مسیر /rayws2026 و Flow خالی.
+              <input id="quick-host" dir="ltr" readonly>
+            </label>
+          </div>
+        </article>
         <div class="xray-workspace">
           <article class="card">
             <div class="card-head"><div><h2>راه‌اندازی خودکار</h2><p class="muted" id="xray-mode-note"></p></div></div>

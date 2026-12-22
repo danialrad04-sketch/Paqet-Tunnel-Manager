@@ -546,6 +546,13 @@ class Panel(BaseHTTPRequestHandler):
             raise Problem(str(error)) from error
         self.answer(201, bundle)
 
+    def quick_tunnel(self, _host):
+        from quick_tunnel import operate
+        if self.manager.demo:
+            return self.answer(200, {"state": "demo", "host": "", "origin": False})
+        action = self.payload().get("action") if self.command == "POST" else "status"
+        self.answer(200, operate(action))
+
     def view_xray_service(self, _host):
         self.answer(200, self.server.xray_service.view())
 
@@ -722,6 +729,8 @@ API_ROUTES = {
     ("GET", "/api/relays"): Panel.view_relays,
     ("POST", "/api/relays"): Panel.change_relay,
     ("POST", "/api/xray-profiles"): Panel.create_xray_profiles,
+    ("GET", "/api/quick-tunnel"): Panel.quick_tunnel,
+    ("POST", "/api/quick-tunnel"): Panel.quick_tunnel,
     ("GET", "/api/xray-service"): Panel.view_xray_service,
     ("POST", "/api/xray-service"): Panel.change_xray_service,
     ("POST", "/api/recovery"): Panel.recovery,

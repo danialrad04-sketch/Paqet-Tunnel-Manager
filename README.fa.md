@@ -703,3 +703,11 @@ sudo bash install-web.sh --public-http
 ```bash
 python3 web/panel.py --demo
 ```
+
+## Quick Tunnel برای PasarGuard
+
+روی میزبان مشترک از صفحه Xray VLESS، کارت Quick Tunnel را باز کنید. ورودی نشان‌داده‌شده را به inbounds هسته فعال پاسارگارد اضافه کنید. گروه کاربر باید به این ورودی دسترسی داشته باشد. در Docker فقط در صورت اشتراک فضای شبکه با میزبان، 127.0.0.1 مشترک است. با شبکه bridge، ورودی داخل کانتینر باید روی رابط قابل دسترس گوش کند و نگاشت فقط روی میزبان محلی باشد (`127.0.0.1:12083:12083`). از انتشار عمومی پورت خودداری کنید.
+
+نصب و شروع، WebSocket محلی را بررسی می‌کند، cloudflared را از GitHub با بررسی SHA256 می‌گیرد و paqet-quick.service را فعال می‌کند. در PasarGuard یک Host برای همین ورودی بسازید و آدرس، SNI و Host را با نام صادرشده و TLS روی 443 تنظیم کنید. لینک اشتراک را تازه کنید. با تغییر نام، این مرحله تکرار می‌شود. در این نسخه پنل به API پاسارگارد دسترسی ندارد. TLS در Cloudflare پایان می‌یابد. از این سرویس آزمایشی برای ترافیک حساس بدون رمزگذاری سرتاسری استفاده نکنید.
+
+اگر آدرس ظاهر نشد، خروجی شبکه روی 7844 و `journalctl -u paqet-quick -n 60` را بررسی کنید. هنگام بازگشت به نسخه فاقد این قابلیت ابتدا `sudo systemctl disable --now paqet-quick.service` را اجرا کنید. راهنمای محدودیت‌ها در https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/

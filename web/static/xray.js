@@ -41,6 +41,9 @@ function renderBundle(data) {
 }
 
 export function clearXrayProfiles() {
+  clearTimeout(quickTimer);
+  $("#quick-host").value = "";
+  $("#quick-result").hidden = true;
   revision++;
   sessionRevision++;
   clearTimeout(poll);
@@ -159,6 +162,7 @@ function renderManaged(data) {
 }
 
 export async function loadXrayService() {
+  void quickTunnel("status");
   const session = sessionRevision;
   try {
     const data = await api("xray-service");
@@ -269,3 +273,40 @@ $("#xray-copy-links").onclick = async () => {
     toast("لینک‌ها انتخاب شدند. گزینهٔ کپی دستگاه را بزنید.");
   }
 };
+
+let quickTimer;
+let quickBusy = false;
+async function quickTunnel(action) {
+  if (quickBusy || $("#xray").hidden) return;
+  const session = sessionRevision;
+  const state = $("#quick-state");
+  const controls = document.querySelectorAll("#quick-actions button");
+  clearTimeout(quickTimer);
+  quickBusy = true;
+  controls.forEach(button => button.disabled = true);
+  if (action === "start") state.textContent = "در حال بررسی ورودی و نصب cloudflared…";
+  try {
+    const data = await api("quick-tunnel", action === "status" ? undefined : {action});
+    if (session !== sessionRevision) return;
+    const running = ["active", "activating"].includes(data.state);
+    $("#quick-host").value = data.host;
+    $("#quick-result").hidden = !data.host;
+    state.textContent = data.state === "demo" ? "در حالت نمایشی در دسترس نیست." :
+      (data.origin ? "ورودی محلی پاسخ داد. " : "ورودی محلی در دسترس نیست. ") +
+      (data.host ? "آدرس صادر شده است. اتصال را با کاربر واقعی تست کنید." :
+        running ? "منتظر آدرس Cloudflare…" : "سرویس خاموش است یا اجرا نشد.");
+    if (running) quickTimer = setTimeout(() => quickTunnel("status"), data.host ? 30000 : 4000);
+  } catch (error) {
+    if (session === sessionRevision) {
+      $("#quick-result").hidden = true;
+      state.textContent = error.message;
+    }
+  } finally {
+    controls.forEach(button => button.disabled = false);
+    quickBusy = false;
+  }
+}
+document.querySelectorAll("#quick-actions button").forEach(button => {
+  button.addEventListener("click", () => quickTunnel(button.dataset.quick));
+});
+$("#quick-host").addEventListener("click", event => event.target.select());
