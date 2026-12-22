@@ -2,12 +2,14 @@
 import base64
 import hashlib
 import http.client
+import logging
 import os
 import platform
 import re
 import subprocess
 import tempfile
 import threading
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -62,13 +64,20 @@ def run(*args):
     return subprocess.run(args, timeout=25, capture_output=True, text=True, check=True).stdout.strip()
 
 
+progress = ""
+failure = ""
+
+
 def install():
+    global progress
+    progress = "بررسی فایل cloudflared"
     asset = ASSETS.get(platform.machine())
     if not asset:
         raise Problem("فقط amd64 و arm64 پشتیبانی می‌شوند.")
     arch, digest = asset
     if not BIN.exists() or hashlib.sha256(BIN.read_bytes()).hexdigest() != digest:
         url = f"https://github.com/cloudflare/cloudflared/releases/download/{RELEASE}/cloudflared-linux-{arch}"
+        progress = "دانلود cloudflared از GitHub"
         with urllib.request.urlopen(url, timeout=45) as response:
             data = response.read(100 * 1024 * 1024)
         if hashlib.sha256(data).hexdigest() != digest:
@@ -77,6 +86,7 @@ def install():
             tmp.write(data)
         os.chmod(tmp.name, 0o755)
         os.replace(tmp.name, BIN)
+    progress = "ایجاد و فعال‌سازی سرویس systemd"
     if not SERVICE.exists() or SERVICE.read_text() != CONFIG:
         SERVICE.write_text(CONFIG)
         SERVICE.chmod(0o644)
@@ -99,23 +109,59 @@ def status():
     return {"state": state, "host": host, "origin": origin_ready()}
 
 
+def worker():
+    global progress, failure
+    try:
+        if not origin_ready():
+            raise Problem("ورودی WebSocket پاسخ نداد. مسیر /rayws2026 و پورت 12083 را در پاسارگارد بررسی کنید.")
+        install()
+    except Problem as exc:
+        failure = str(exc)
+    except urllib.error.HTTPError as exc:
+        failure = f"دانلود از GitHub ناموفق بود (HTTP {exc.code})."
+    except urllib.error.URLError as exc:
+        failure = f"اتصال به GitHub ناموفق بود ({type(exc.reason).__name__})."
+    except Exception as exc:
+        failure = f"{progress} ناموفق بود ({type(exc).__name__}). گزارش paqetpanel را بررسی کنید."
+        logging.exception("Quick Tunnel installation failed during %s", progress)
+    finally:
+        if failure:
+            logging.warning("Quick Tunnel: %s", failure)
+        progress = ""
+        LOCK.release()
+
+
+def pending():
+    return {"state": "installing", "host": "", "origin": False, "progress": progress}
+
+
 def operate(action):
+    global progress, failure
     if action not in ("start", "stop", "status"):
         raise Problem("درخواست نامعتبر است.")
     if not LOCK.acquire(False):
+        if action == "status" and progress:
+            return pending()
         raise Problem("عملیات دیگری در حال اجراست.")
+    handed_off = False
     try:
         if action == "start":
-            if not origin_ready():
-                raise Problem("ورودی WebSocket پاسارگارد روی 127.0.0.1:12083 و مسیر /rayws2026 پاسخ نداد.")
-            install()
-        elif action == "stop" and SERVICE.exists():
-            run("systemctl", "disable", "--now", UNIT)
-        return status()
-    except (OSError, subprocess.SubprocessError, http.client.HTTPException) as exc:
-        raise Problem("ارتباط با GitHub یا اجرای سرویس ناموفق بود. journalctl -u paqet-quick را بررسی کنید.") from exc
+            failure = ""
+            progress = "بررسی ورودی WebSocket پاسارگارد"
+            result = pending()
+            threading.Thread(target=worker, daemon=True, name="quick-install").start()
+            handed_off = True
+            return result
+        if action == "stop":
+            failure = ""
+            if SERVICE.exists():
+                run("systemctl", "disable", "--now", UNIT)
+        return dict(status(), failure=failure)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Problem("بررسی سرویس ناموفق بود. journalctl -u paqet-quick را بررسی کنید.") from exc
     finally:
-        LOCK.release()
+        if not handed_off:
+            LOCK.release()
 
 
 if __name__ == "__main__":

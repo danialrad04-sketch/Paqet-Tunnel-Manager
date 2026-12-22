@@ -1,4 +1,5 @@
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,8 +12,10 @@ class QuickTunnel(unittest.TestCase):
     @patch.object(q, "install")
     @patch.object(q, "origin_ready", return_value=False)
     def test_closed_origin(self, ready, install):
-        with self.assertRaises(q.Problem):
-            q.operate("start")
+        self.assertEqual(q.operate("start")["state"], "installing")
+        self.assertTrue(q.LOCK.acquire(timeout=3))
+        q.LOCK.release()
+        self.assertIn("WebSocket", q.operate("status")["failure"])
         install.assert_not_called()
 
     @patch.object(q, "SERVICE")
@@ -31,3 +34,17 @@ class QuickTunnel(unittest.TestCase):
     def test_fixed_actions(self):
         with self.assertRaises(q.Problem):
             q.operate("restart ssh")
+
+    @patch.object(q, "origin_ready", return_value=True)
+    def test_async_install(self, ready):
+        wait = threading.Event()
+        with patch.object(q, "install", side_effect=lambda: wait.wait(3)):
+            self.assertEqual(q.operate("start")["state"], "installing")
+            try:
+                self.assertEqual(q.operate("status")["state"], "installing")
+                with self.assertRaises(q.Problem):
+                    q.operate("start")
+            finally:
+                wait.set()
+            self.assertTrue(q.LOCK.acquire(timeout=3))
+            q.LOCK.release()

@@ -288,10 +288,16 @@ async function quickTunnel(action) {
   try {
     const data = await api("quick-tunnel", action === "status" ? undefined : {action});
     if (session !== sessionRevision) return;
+    if (data.state === "installing") {
+      $("#quick-result").hidden = true;
+      state.textContent = data.progress + "…";
+      quickTimer = setTimeout(() => quickTunnel("status"), 2000);
+      return;
+    }
     const running = ["active", "activating"].includes(data.state);
     $("#quick-host").value = data.host;
     $("#quick-result").hidden = !data.host;
-    state.textContent = data.state === "demo" ? "در حالت نمایشی در دسترس نیست." :
+    state.textContent = data.failure ? data.failure : data.state === "demo" ? "در حالت نمایشی در دسترس نیست." :
       (data.origin ? "ورودی محلی پاسخ داد. " : "ورودی محلی در دسترس نیست. ") +
       (data.host ? "آدرس صادر شده است. اتصال را با کاربر واقعی تست کنید." :
         running ? "منتظر آدرس Cloudflare…" : "سرویس خاموش است یا اجرا نشد.");
@@ -300,6 +306,7 @@ async function quickTunnel(action) {
     if (session === sessionRevision) {
       $("#quick-result").hidden = true;
       state.textContent = error.message;
+      if (error.offline) quickTimer = setTimeout(() => quickTunnel("status"), 5000);
     }
   } finally {
     controls.forEach(button => button.disabled = false);
